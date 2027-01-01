@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  assertWithdrawable, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, paymentOutcome, payoutAmount, roundDueDate,
+  assertTermMatchesTurns, assertWithdrawable, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate,
 } from '../src/logic.js';
 import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
 
@@ -26,6 +26,25 @@ test('rejects amounts or rosters that cannot be shared fairly', () => {
   assert.throws(() => halvesPerTurn({ FULL: 2000, HALF: 300 }));
   assert.throws(() => halvesPerTurn({ FULL: 1000, HALF: 1000 }));
   assert.throws(() => countTurns(roster(2, 3), amounts));
+});
+
+test('month ranges are inclusive and projected turns account for partial half-name groups', () => {
+  const range = parseMonthRange('2027-11', '2028-02');
+  assert.equal(range.months, 4);
+  assert.equal(range.startMonth, '2027-11');
+  assert.equal(range.endMonth, '2028-02');
+  assert.equal(range.startDate.toISOString(), '2027-11-01T00:00:00.000Z');
+  assert.equal(range.endDate.toISOString(), '2028-02-29T23:59:59.999Z');
+  assert.equal(countMonthsInclusive('2027-04', '2027-04'), 1);
+  assert.equal(projectedTurns(roster(2, 21), amounts), 4);
+  assert.throws(() => countMonthsInclusive('2027-03', '2027-02'), /on or after/);
+  assert.throws(() => parseMonthRange('2027-13', '2028-01'), /valid month/);
+});
+
+test('cycle term must exactly match calculated payout turns', () => {
+  assert.doesNotThrow(() => assertTermMatchesTurns(4, 4));
+  assert.doesNotThrow(() => assertTermMatchesTurns(null, 4));
+  assert.throws(() => assertTermMatchesTurns(3, 4), /needs 4 payout months/);
 });
 
 test('500 random draws with reshuffles always fill every turn exactly', () => {

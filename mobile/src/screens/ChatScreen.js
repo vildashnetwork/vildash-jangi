@@ -3,19 +3,21 @@ import { useEffect, useRef, useState } from 'react';
 import {
   FlatList, Image, KeyboardAvoidingView, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View,
 } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as DocumentPicker from 'expo-document-picker';
 import { RecordingPresets, requestRecordingPermissionsAsync, useAudioRecorder } from 'expo-audio';
 import * as FileSystem from 'expo-file-system/legacy';
 import * as ImagePicker from 'expo-image-picker';
 import { io } from 'socket.io-client';
 import { BASE_URL, api, getToken } from '../api';
-import { colors } from '../theme';
+import { colors, useThemeColors } from '../theme';
 import { notify } from '../ui';
 
 const merge = (a, b) => [...new Map([...a, ...b].map((m) => [m._id, m])).values()]
   .sort((x, y) => y.createdAt.localeCompare(x.createdAt));
 
 export default function ChatScreen({ user }) {
+  const palette = useThemeColors();
   const [messages, setMessages] = useState([]);
   const [text, setText] = useState('');
   const [online, setOnline] = useState(false);
@@ -168,23 +170,42 @@ export default function ChatScreen({ user }) {
 
   return (
     <KeyboardAvoidingView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: palette.background }]}
       behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={headerHeight}
     >
-      {!online && <Text style={styles.offline}>Connecting…</Text>}
-      {!!chatError && <Text style={styles.offline}>{chatError}</Text>}
+      <View style={[styles.chatHeader, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+        <View style={[styles.chatIcon, { backgroundColor: palette.accentWash }]}>
+          <Ionicons name="chatbubbles" size={20} color={palette.ink} />
+        </View>
+        <View style={styles.chatHeading}>
+          <Text style={[styles.chatTitle, { color: palette.ink }]}>Community chat</Text>
+          <Text style={[styles.chatSubtitle, { color: palette.muted }]}>{online ? 'Connected · messages update live' : 'Reconnecting to the group…'}</Text>
+        </View>
+        <View style={[styles.statusDot, online && styles.statusOnline]} />
+      </View>
+      {!!chatError && <Text style={[styles.offline, { color: palette.danger, backgroundColor: palette.surface }]}>{chatError}</Text>}
       <FlatList
         inverted
         data={messages}
         keyExtractor={(m) => m._id}
         contentContainerStyle={{ padding: 12, gap: 8 }}
+        ListEmptyComponent={(
+          <View style={styles.empty}>
+            <Ionicons name="chatbubble-ellipses-outline" size={30} color={palette.muted} />
+            <Text style={[styles.emptyTitle, { color: palette.ink }]}>Start the conversation</Text>
+            <Text style={[styles.emptyText, { color: palette.muted }]}>Share an update or say hello to your Jangi group.</Text>
+          </View>
+        )}
         renderItem={({ item }) => {
           const mine = item.sender?._id === user.id;
           return (
-            <View style={[styles.bubble, mine ? styles.mine : styles.theirs]}>
-              {!mine && <Text style={styles.sender}>{item.sender?.name}</Text>}
-              {!!item.text && <Text style={{ color: mine ? '#fff' : colors.ink, fontSize: 15 }}>{item.text}</Text>}
+            <View style={[
+              styles.bubble,
+              mine ? [styles.mine, { backgroundColor: palette.accent }] : [styles.theirs, { backgroundColor: palette.surface, borderColor: palette.line }],
+            ]}>
+              {!mine && <Text style={[styles.sender, { color: palette.success }]}>{item.sender?.name}</Text>}
+              {!!item.text && <Text style={{ color: mine ? palette.accentForeground : palette.ink, fontSize: 15 }}>{item.text}</Text>}
               {item.kind === 'image' && (
                 <Pressable onPress={() => Linking.openURL(item.attachmentUrl).catch((error) => notify('Could not open image', error.message))}>
                   <Image source={{ uri: item.attachmentUrl }} style={styles.image} resizeMode="cover" />
@@ -192,36 +213,46 @@ export default function ChatScreen({ user }) {
               )}
               {(item.kind === 'file' || item.kind === 'voice') && (
                 <Pressable onPress={() => Linking.openURL(item.attachmentUrl).catch((error) => notify('Could not open attachment', error.message))}>
-                  <Text style={[styles.attachment, mine && { color: '#fff' }]}>
+                  <Text style={[styles.attachment, { color: mine ? palette.accentForeground : palette.ink }]}>
                     {item.kind === 'voice' ? '▶ Voice message' : `↗ ${item.fileName || 'Open attachment'}`}
                   </Text>
                 </Pressable>
               )}
-              <Text style={{ color: mine ? '#dbe4ff' : colors.muted, fontSize: 10, alignSelf: 'flex-end' }}>
+              <Text style={{ color: mine ? palette.accentForeground : palette.muted, fontSize: 10, alignSelf: 'flex-end' }}>
                 {new Date(item.createdAt).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}
               </Text>
             </View>
           );
         }}
       />
-      <View style={styles.bar}>
+      <View style={[styles.bar, { backgroundColor: palette.surface, borderColor: palette.line }]}>
         <View style={styles.attachments}>
-          <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={pickImage} style={styles.attachButton}>
-            <Text style={styles.attachLabel}>Photo</Text>
+          <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={pickImage}
+            style={[styles.attachButton, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+            <Text style={[styles.attachLabel, { color: palette.ink }]}>Photo</Text>
           </Pressable>
-          <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={pickFile} style={styles.attachButton}>
-            <Text style={styles.attachLabel}>File / audio</Text>
+          <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={pickFile}
+            style={[styles.attachButton, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+            <Text style={[styles.attachLabel, { color: palette.ink }]}>File / audio</Text>
           </Pressable>
           {Platform.OS !== 'web' && (
-            <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={recordVoice} style={styles.attachButton}>
-              <Text style={[styles.attachLabel, recording && { color: colors.danger }]}>{recording ? 'Stop recording' : 'Record voice'}</Text>
+            <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={recordVoice}
+              style={[styles.attachButton, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+              <Text style={[styles.attachLabel, { color: recording ? palette.danger : palette.ink }]}>
+                {recording ? 'Stop recording' : 'Record voice'}
+              </Text>
             </Pressable>
           )}
         </View>
         <View style={styles.composer}>
-          <TextInput style={styles.input} value={text} onChangeText={setText} placeholder="Message the group" maxLength={2000} multiline />
-          <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={send} style={[styles.send, (!online || uploading) && { opacity: 0.5 }]}>
-            <Text style={{ color: '#fff', fontWeight: '700' }}>{uploading ? 'Uploading…' : 'Send'}</Text>
+          <TextInput
+            style={[styles.input, { backgroundColor: palette.background, borderColor: palette.line, color: palette.ink }]}
+            value={text} onChangeText={setText} placeholder="Message the group" placeholderTextColor={palette.muted}
+            maxLength={2000} multiline
+          />
+          <Pressable accessibilityRole="button" disabled={!online || uploading} onPress={send}
+            style={[styles.send, { backgroundColor: palette.ink }, (!online || uploading) && { opacity: 0.5 }]}>
+            <Text style={{ color: palette.surface, fontWeight: '700' }}>{uploading ? 'Uploading…' : 'Send'}</Text>
           </Pressable>
         </View>
       </View>
@@ -231,18 +262,28 @@ export default function ChatScreen({ user }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  offline: { textAlign: 'center', padding: 4, color: colors.warning },
-  bubble: { maxWidth: '82%', borderRadius: 10, padding: 10, gap: 2 },
+  chatHeader: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 18, paddingVertical: 13, backgroundColor: colors.surface, borderBottomWidth: 1, borderColor: colors.line },
+  chatIcon: { width: 40, height: 40, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.accentWash },
+  chatHeading: { flex: 1, gap: 2 },
+  chatTitle: { color: colors.ink, fontSize: 15, fontWeight: '800' },
+  chatSubtitle: { color: colors.muted, fontSize: 12 },
+  statusDot: { width: 9, height: 9, borderRadius: 5, backgroundColor: colors.warning },
+  statusOnline: { backgroundColor: colors.success },
+  offline: { padding: 10, color: colors.danger, backgroundColor: '#FEF3F2', textAlign: 'center' },
+  empty: { alignItems: 'center', justifyContent: 'center', gap: 8, padding: 28, transform: [{ scaleY: -1 }] },
+  emptyTitle: { color: colors.ink, fontSize: 16, fontWeight: '700' },
+  emptyText: { maxWidth: 280, color: colors.muted, fontSize: 13, lineHeight: 19, textAlign: 'center' },
+  bubble: { maxWidth: '82%', borderRadius: 16, padding: 12, gap: 5 },
   mine: { alignSelf: 'flex-end', backgroundColor: colors.accent },
   theirs: { alignSelf: 'flex-start', backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.line },
-  sender: { fontWeight: '700', color: colors.accent, fontSize: 12 },
-  bar: { gap: 8, padding: 10, backgroundColor: colors.surface, borderTopWidth: 1, borderColor: colors.line },
+  sender: { fontWeight: '700', color: colors.success, fontSize: 12 },
+  bar: { gap: 9, padding: 12, backgroundColor: colors.surface, borderTopWidth: 1, borderColor: colors.line },
   attachments: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  attachButton: { paddingVertical: 7, paddingHorizontal: 10, borderRadius: 8, backgroundColor: colors.background },
+  attachButton: { paddingVertical: 8, paddingHorizontal: 11, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
   attachLabel: { color: colors.ink, fontSize: 12, fontWeight: '600' },
   composer: { flexDirection: 'row', gap: 8 },
-  input: { flex: 1, maxHeight: 100, borderWidth: 1, borderColor: colors.line, borderRadius: 8, paddingHorizontal: 12, paddingVertical: 8, color: colors.ink },
-  send: { justifyContent: 'center', paddingHorizontal: 18, borderRadius: 8, backgroundColor: colors.ink },
+  input: { flex: 1, maxHeight: 100, borderWidth: 1, borderColor: colors.line, borderRadius: 14, paddingHorizontal: 14, paddingVertical: 10, color: colors.ink, backgroundColor: '#FAFCFC' },
+  send: { justifyContent: 'center', paddingHorizontal: 18, borderRadius: 12, backgroundColor: colors.ink },
   image: { width: 200, height: 180, borderRadius: 8 },
   attachment: { color: colors.ink, textDecorationLine: 'underline', fontWeight: '600' },
 });

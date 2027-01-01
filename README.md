@@ -45,14 +45,15 @@ testing them. The generated EAS project ID must be present in `app.json`.
 1. The first account to register becomes the administrator.
 2. Other people register and wait for the administrator to allow access.
 3. Members choose a full name (2,000 FCFA per round) or a half name (100 FCFA per round).
-4. The administrator creates a daily, weekly, or monthly cycle; members join before it starts.
-5. Members draw a turn and may reshuffle once. Twenty half names share one full-name turn.
-6. Members pay each round by MTN MoMo or Orange Money through MeSomb.
-7. The administrator records or sends each payout after the required contributions arrive.
-8. Approved members can use the live group chat, share photos and files, and record voice messages in the mobile app.
-9. Administrators can export transaction CSV reports for a selected date range.
-10. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
-11. Push notifications are sent for approvals, announcements, and new group messages.
+4. The administrator creates one current monthly cycle by choosing its start and end months; creating a replacement archives the previous open cycle. An active cycle must finish its payouts before a replacement can be created.
+5. Approved members join the current cycle before it starts. The administrator can start only when its payout turns exactly match the number of selected months; twenty half names share one full-name turn.
+6. Members draw a server-assigned turn using the animated shuffle card and may reshuffle once before locking their position.
+7. Members pay each round by MTN MoMo or Orange Money through MeSomb.
+8. The administrator records or sends each payout after the required contributions arrive.
+9. Approved members can use the live group chat, share photos and files, and record voice messages in the mobile app.
+10. Administrators can export transaction CSV reports for a selected date range.
+11. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
+12. Push notifications are sent for approvals, announcements, and new group messages; group announcements are also available from the in-app notifications bell. Light/dark appearance is saved on the device.
 
 Every member collects exactly what they pay in over the cycle.
 

@@ -21,8 +21,12 @@ export const Setting = model('Setting', new Schema({ _id: String, value: Schema.
 export const Cycle = model('Cycle', new Schema({
   name: { type: String, required: true, trim: true },
   frequency: { type: String, enum: ['daily', 'weekly', 'monthly'], default: 'weekly' },
+  startMonth: String,
+  endMonth: String,
   startDate: { type: Date, required: true },
-  status: { type: String, enum: ['open', 'active', 'completed'], default: 'open' },
+  endDate: Date,
+  months: Number,
+  status: { type: String, enum: ['open', 'active', 'completed', 'archived'], default: 'open' },
   amounts, // copied at creation so later price changes never alter a running cycle
   turns: Number,
   members: [{

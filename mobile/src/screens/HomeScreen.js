@@ -1,6 +1,8 @@
-import { useState } from 'react';
-import { View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, Easing, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { api } from '../api';
+import { useThemeColors } from '../theme';
 import {
   Badge, Body, Button, Card, Choice, Field, Heading, Muted, Screen, Title,
   confirm, day, money, notify, planName, useAction, useLoad,
@@ -12,10 +14,29 @@ const load = async () => {
 };
 
 function CycleCard({ cycle, user, reload }) {
+  const palette = useThemeColors();
   const [phone, setPhone] = useState(user.phone);
   const [service, setService] = useState('MTN');
   const [busy, run] = useAction();
   const { me, nextDue } = cycle;
+  const flip = useRef(new Animated.Value(me?.position ? 1 : 0)).current;
+  const previousPosition = useRef(me?.position);
+  useEffect(() => {
+    if (me?.position && previousPosition.current !== me.position) {
+      flip.setValue(0);
+      Animated.timing(flip, {
+        toValue: 1,
+        duration: 720,
+        easing: Easing.inOut(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+    } else if (!me?.position) {
+      flip.setValue(0);
+    }
+    previousPosition.current = me?.position;
+  }, [flip, me?.position]);
+  const frontRotation = flip.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '180deg'] });
+  const backRotation = flip.interpolate({ inputRange: [0, 1], outputRange: ['180deg', '360deg'] });
   const post = (path, body) => run(async () => {
     await api(`/cycles/${cycle.id}${path}`, { method: 'POST', body });
     await reload();
@@ -32,9 +53,43 @@ function CycleCard({ cycle, user, reload }) {
 
   return (
     <Card dark={cycle.status === 'active'}>
-      <Heading>{cycle.name}</Heading>
-      <Badge status={cycle.status} />
-      <Muted>{cycle.frequency} · starts {day(cycle.startDate)} · {cycle.members.length} members</Muted>
+      <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
+        <View style={{ flex: 1, gap: 5 }}>
+          <Heading>{cycle.name}</Heading>
+          <Muted>{cycle.frequency[0].toUpperCase() + cycle.frequency.slice(1)} cycle</Muted>
+        </View>
+        <Badge status={cycle.status} />
+      </View>
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 11, borderRadius: 12, backgroundColor: palette.surface }}>
+          <Ionicons name="calendar-outline" size={18} color={palette.accent} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Muted>{cycle.months ? 'Schedule' : 'Starts'}</Muted>
+            <Body>{cycle.startMonth
+              ? `${monthLabel(cycle.startMonth)} – ${monthLabel(cycle.endMonth)}`
+              : day(cycle.startDate)}</Body>
+          </View>
+        </View>
+        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 11, borderRadius: 12, backgroundColor: palette.surface }}>
+          <Ionicons name="people-outline" size={18} color={palette.accent} />
+          <View style={{ flex: 1, gap: 2 }}>
+            <Muted>Members</Muted>
+            <Body>{cycle.members.length}</Body>
+          </View>
+        </View>
+      </View>
+      {cycle.status === 'open' && (
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ flex: 1, padding: 11, borderRadius: 12, backgroundColor: palette.surface, gap: 3 }}>
+            <Muted>Schedule</Muted>
+            <Body>{cycle.months || '—'} monthly turns</Body>
+          </View>
+          <View style={{ flex: 1, padding: 11, borderRadius: 12, backgroundColor: palette.surface, gap: 3 }}>
+            <Muted>Estimated</Muted>
+            <Body>{cycle.projectedTurns} payout turns</Body>
+          </View>
+        </View>
+      )}
 
       {cycle.status === 'open' && !me && (
         <Button title={`Join with ${planName(user.plan).toLowerCase()}`} busy={busy} onPress={() => post('/join')} />
@@ -52,14 +107,59 @@ function CycleCard({ cycle, user, reload }) {
         </>
       )}
 
-      {cycle.status === 'active' && me && !me.position && (
-        <Button title="Play: draw my turn" busy={busy} onPress={() => post('/draw')} />
-      )}
-      {cycle.status === 'active' && me?.position && !me.locked && (
+      {cycle.status === 'active' && me && (
         <>
-          <Muted>Keep turn {me.position}, or shuffle one last time.</Muted>
-          <Button title={`Keep turn ${me.position}`} busy={busy} onPress={() => post('/keep')} />
-          <Button outline title="Shuffle again" busy={busy} onPress={() => post('/draw')} />
+          <View style={{ height: 170, alignItems: 'center', justifyContent: 'center' }}>
+            <Animated.View
+              style={{
+                position: 'absolute',
+                width: '100%',
+                height: 158,
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: 20,
+                borderWidth: 1,
+                borderColor: palette.line,
+                backgroundColor: palette.accentWash,
+                backfaceVisibility: 'hidden',
+                transform: [{ perspective: 900 }, { rotateY: frontRotation }],
+              }}
+            >
+              <Ionicons name="shuffle-outline" size={28} color={palette.success} />
+              <Body style={{ fontWeight: '800', marginTop: 6 }}>Your Jangi draw</Body>
+              <Muted>{me.position ? 'Revealing your place…' : 'Draw to reveal your payout month'}</Muted>
+            </Animated.View>
+            <Animated.View
+              style={{
+                position: 'absolute',
+                width: '100%',
+                height: 158,
+                alignItems: 'center',
+                justifyContent: 'center',
+                borderRadius: 20,
+                backgroundColor: palette.accent,
+                backfaceVisibility: 'hidden',
+                transform: [{ perspective: 900 }, { rotateY: backRotation }],
+              }}
+            >
+              <Muted style={{ color: palette.accentForeground, fontWeight: '700' }}>YOUR PAYOUT TURN</Muted>
+              <Animated.Text style={{ color: palette.accentForeground, fontSize: 56, lineHeight: 66, fontWeight: '900' }}>
+                {me.position || '—'}
+              </Animated.Text>
+              <Muted style={{ color: palette.accentForeground }}>of {cycle.turns} monthly turns</Muted>
+            </Animated.View>
+          </View>
+          {!me.position && (
+            <Button title="Shuffle and draw my turn" busy={busy} onPress={() => post('/draw')} />
+          )}
+          {me.position && !me.locked && (
+            <>
+              <Muted>Keep turn {me.position}, or use your one final reshuffle.</Muted>
+              <Button title={`Keep turn ${me.position}`} busy={busy} onPress={() => post('/keep')} />
+              {me.draws < 2 && <Button outline title="Shuffle again" busy={busy} onPress={() => post('/draw')} />}
+            </>
+          )}
+          {me.locked && <Muted>Your turn is locked. Your monthly payout turn is {me.position}.</Muted>}
         </>
       )}
 
@@ -93,17 +193,30 @@ export default function HomeScreen({ user }) {
   const [busy, run] = useAction();
   return (
     <Screen error={error} loading={loading} onRefresh={reload}>
-      <Title>Welcome, {user.name.split(' ')[0]}</Title>
+      <View style={{ gap: 5 }}>
+        <Title>Welcome, {user.name.split(' ')[0]}</Title>
+        <Muted>Your Jangi activity and upcoming turns.</Muted>
+      </View>
       {data?.news[0] && (
-        <Card>
+        <Card dark>
           <Heading>{data.news[0].title}</Heading>
           <Body>{data.news[0].body}</Body>
         </Card>
       )}
-      {data?.cycles.length === 0 && <Muted>No cycle yet. The administrator will open one.</Muted>}
+      {data?.cycles.length === 0 && (
+        <Card>
+          <Heading>No open cycles yet</Heading>
+          <Muted>The administrator will open a cycle when it is ready. You’ll see it here.</Muted>
+        </Card>
+      )}
       {data?.cycles.map((c) => <CycleCard key={c.id} cycle={c} user={user} reload={reload} />)}
 
-      {!!data?.payments.length && <Heading>My transactions</Heading>}
+      {!!data?.payments.length && (
+        <View style={{ gap: 4, paddingTop: 4 }}>
+          <Heading>Recent transactions</Heading>
+          <Muted>Your Jangi contributions and payouts.</Muted>
+        </View>
+      )}
       {data?.payments.map((p) => (
         <Card key={p._id}>
           <Body>{p.direction === 'in' ? 'Paid' : 'Collected'} {money(p.amount)}</Body>

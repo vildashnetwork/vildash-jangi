@@ -3,7 +3,7 @@ import { useCallback, useState } from 'react';
 import {
   ActivityIndicator, Alert, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
-import { colors } from './theme';
+import { colors, useThemeColors } from './theme';
 
 export const money = (n) => `${Number(n || 0).toLocaleString('fr-FR')} FCFA`;
 export const day = (d) => new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
@@ -60,49 +60,79 @@ export function useAction() {
 }
 
 export function Screen({ children, loading, onRefresh, error }) {
+  const palette = useThemeColors();
   return (
     <ScrollView
-      style={styles.screen}
+      style={[styles.screen, { backgroundColor: palette.background }]}
       contentContainerStyle={styles.content}
       keyboardShouldPersistTaps="handled"
       refreshControl={onRefresh && <RefreshControl refreshing={!!loading} onRefresh={onRefresh} />}
     >
-      {!!error && <Text style={styles.error}>{error}</Text>}
+      {!!error && <Text style={[styles.error, { color: palette.danger, backgroundColor: palette.surface }]}>{error}</Text>}
       {children}
     </ScrollView>
   );
 }
 
-export const Title = ({ children }) => <Text style={styles.title}>{children}</Text>;
-export const Heading = ({ children }) => <Text style={styles.heading}>{children}</Text>;
-export const Muted = ({ children }) => <Text style={styles.muted}>{children}</Text>;
-export const Body = ({ children }) => <Text style={styles.body}>{children}</Text>;
-export const Card = ({ children, dark }) => <View style={[styles.card, dark && styles.dark]}>{children}</View>;
+export const Title = ({ children }) => {
+  const palette = useThemeColors();
+  return <Text style={[styles.title, { color: palette.ink }]}>{children}</Text>;
+};
+export const Heading = ({ children }) => {
+  const palette = useThemeColors();
+  return <Text style={[styles.heading, { color: palette.ink }]}>{children}</Text>;
+};
+export const Muted = ({ children, style }) => {
+  const palette = useThemeColors();
+  return <Text style={[styles.muted, { color: palette.muted }, style]}>{children}</Text>;
+};
+export const Body = ({ children, style }) => {
+  const palette = useThemeColors();
+  return <Text style={[styles.body, { color: palette.ink }, style]}>{children}</Text>;
+};
+export const Card = ({ children, dark }) => {
+  const palette = useThemeColors();
+  return (
+    <View style={[
+      styles.card,
+      { backgroundColor: dark ? palette.accentWash : palette.surface, borderColor: dark ? palette.accent : palette.line },
+    ]}>
+      {children}
+    </View>
+  );
+};
 
 export function Stat({ label, value }) {
+  const palette = useThemeColors();
   return (
-    <View style={styles.stat}>
-      <Text style={styles.muted}>{label}</Text>
-      <Text style={styles.statValue}>{value}</Text>
+    <View style={[styles.stat, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+      <Text style={[styles.muted, { color: palette.muted }]}>{label}</Text>
+      <Text style={[styles.statValue, { color: palette.ink }]}>{value}</Text>
     </View>
   );
 }
 
 export function Badge({ status }) {
-  const color = ['success', 'approved', 'active'].includes(status) ? colors.success
-    : ['failed', 'suspended'].includes(status) ? colors.danger : colors.warning;
+  const palette = useThemeColors();
+  const color = ['success', 'approved', 'active'].includes(status) ? palette.success
+    : ['failed', 'suspended'].includes(status) ? palette.danger : palette.warning;
   return <Text style={[styles.badge, { color, borderColor: color }]}>{status.toUpperCase()}</Text>;
 }
 
 export function Button({ title, onPress, busy, outline, danger }) {
-  const tint = danger ? colors.danger : colors.accent;
-  const foreground = danger ? '#fff' : colors.accentForeground;
+  const palette = useThemeColors();
+  const tint = danger ? palette.danger : palette.accent;
+  const foreground = danger ? '#fff' : palette.accentForeground;
   return (
     <Pressable
       accessibilityRole="button"
       disabled={busy}
       onPress={onPress}
-      style={[styles.button, { borderColor: tint, backgroundColor: outline ? 'transparent' : tint }, busy && { opacity: 0.6 }]}
+      style={[
+        styles.button,
+        { borderColor: outline ? palette.line : tint, backgroundColor: outline ? palette.surface : tint },
+        busy && { opacity: 0.6 },
+      ]}
     >
       {busy ? <ActivityIndicator color={outline ? tint : foreground} />
         : <Text style={[styles.buttonText, { color: outline ? tint : foreground }]}>{title}</Text>}
@@ -111,15 +141,21 @@ export function Button({ title, onPress, busy, outline, danger }) {
 }
 
 export function Field({ label, ...props }) {
+  const palette = useThemeColors();
   return (
     <View style={{ gap: 4 }}>
-      <Text style={styles.muted}>{label}</Text>
-      <TextInput style={styles.input} placeholderTextColor={colors.muted} {...props} />
+      <Text style={[styles.muted, { color: palette.muted }]}>{label}</Text>
+      <TextInput
+        style={[styles.input, { color: palette.ink, backgroundColor: palette.background, borderColor: palette.line }]}
+        placeholderTextColor={palette.muted}
+        {...props}
+      />
     </View>
   );
 }
 
 export function Choice({ options, value, onChange }) {
+  const palette = useThemeColors();
   return (
     <View style={styles.choices}>
       {options.map(([key, label]) => (
@@ -128,9 +164,13 @@ export function Choice({ options, value, onChange }) {
           accessibilityRole="button"
           accessibilityState={{ selected: value === key }}
           onPress={() => onChange(key)}
-          style={[styles.choice, value === key && styles.chosen]}
+          style={[
+            styles.choice,
+            { backgroundColor: palette.surface, borderColor: palette.line },
+            value === key && { backgroundColor: palette.ink, borderColor: palette.ink },
+          ]}
         >
-          <Text style={{ color: value === key ? '#fff' : colors.ink, fontWeight: '600' }}>{label}</Text>
+          <Text style={{ color: value === key ? palette.surface : palette.ink, fontWeight: '600' }}>{label}</Text>
         </Pressable>
       ))}
     </View>
@@ -139,21 +179,32 @@ export function Choice({ options, value, onChange }) {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: colors.background },
-  content: { padding: 16, gap: 12, paddingBottom: 48 },
-  title: { fontSize: 24, fontWeight: '800', color: colors.ink, letterSpacing: -0.5 },
-  heading: { fontSize: 16, fontWeight: '700', color: colors.ink },
-  muted: { fontSize: 13, color: colors.muted },
+  content: { width: '100%', maxWidth: 920, alignSelf: 'center', paddingHorizontal: 20, paddingTop: 22, gap: 16, paddingBottom: 56 },
+  title: { fontSize: 28, fontWeight: '800', color: colors.ink, letterSpacing: -0.7 },
+  heading: { fontSize: 17, fontWeight: '700', color: colors.ink, letterSpacing: -0.2 },
+  muted: { fontSize: 13, color: colors.muted, lineHeight: 19 },
   body: { fontSize: 15, color: colors.ink, lineHeight: 21 },
-  card: { backgroundColor: colors.surface, borderRadius: 10, borderWidth: 1, borderColor: colors.line, padding: 16, gap: 10 },
-  dark: { borderColor: colors.accent, borderWidth: 2 },
-  stat: { flexGrow: 1, minWidth: '45%', backgroundColor: colors.surface, borderRadius: 10, borderWidth: 1, borderColor: colors.line, padding: 12 },
-  statValue: { fontSize: 18, fontWeight: '800', color: colors.ink },
-  badge: { alignSelf: 'flex-start', fontSize: 11, fontWeight: '700', borderWidth: 1, borderRadius: 4, paddingHorizontal: 6, paddingVertical: 2 },
-  button: { borderWidth: 1.5, borderRadius: 8, paddingVertical: 13, paddingHorizontal: 16, alignItems: 'center' },
+  card: {
+    backgroundColor: colors.surface,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: colors.line,
+    padding: 18,
+    gap: 12,
+    shadowColor: '#153A47',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.045,
+    shadowRadius: 12,
+    elevation: 2,
+  },
+  dark: { borderColor: colors.accent, backgroundColor: colors.accentWash },
+  stat: { flexGrow: 1, minWidth: '45%', backgroundColor: colors.surface, borderRadius: 14, borderWidth: 1, borderColor: colors.line, padding: 16, gap: 7 },
+  statValue: { fontSize: 20, fontWeight: '800', color: colors.ink },
+  badge: { alignSelf: 'flex-start', fontSize: 10, letterSpacing: 0.5, fontWeight: '800', borderWidth: 1, borderRadius: 99, paddingHorizontal: 9, paddingVertical: 4, overflow: 'hidden' },
+  button: { minHeight: 48, borderWidth: 1, borderRadius: 12, paddingVertical: 12, paddingHorizontal: 16, alignItems: 'center', justifyContent: 'center' },
   buttonText: { color: '#fff', fontWeight: '700', fontSize: 15 },
-  input: { borderWidth: 1, borderColor: colors.line, borderRadius: 8, padding: 12, fontSize: 16, color: colors.ink, backgroundColor: colors.surface },
+  input: { borderWidth: 1, borderColor: colors.line, borderRadius: 12, paddingHorizontal: 14, paddingVertical: 12, fontSize: 16, color: colors.ink, backgroundColor: '#FAFCFC' },
   choices: { flexDirection: 'row', gap: 8, flexWrap: 'wrap' },
-  choice: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 8, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
-  chosen: { backgroundColor: colors.ink, borderColor: colors.ink },
-  error: { color: colors.danger, fontWeight: '600' },
+  choice: { paddingVertical: 10, paddingHorizontal: 14, borderRadius: 10, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.surface },
+  error: { color: colors.danger, fontWeight: '600', backgroundColor: '#FEF3F2', borderRadius: 10, padding: 12 },
 });

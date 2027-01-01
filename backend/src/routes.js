@@ -2,8 +2,8 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
 import {
-  AppError, DEFAULT_AMOUNTS, countTurns, drawTurn, halvesPerTurn, normalizePhone,
-  payoutAmount, roundDueDate,
+  AppError, assertTermMatchesTurns, DEFAULT_AMOUNTS, countTurns, drawTurn, halvesPerTurn, normalizePhone,
+  parseMonthRange, payoutAmount, projectedTurns, roundDueDate,
 } from './logic.js';
 import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
@@ -37,8 +37,35 @@ async function findCycle(id) {
   return cycle;
 }
 
+async function getCurrentCycle() {
+  const setting = await Setting.findById('currentCycle');
+  if (setting?.value) {
+    const selected = await Cycle.findById(setting.value);
+    if (selected && selected.status !== 'archived') return selected;
+  }
+
+  const current = await Cycle.findOne({ status: { $in: ['open', 'active'] } }).sort({ createdAt: -1 })
+    || await Cycle.findOne({ status: 'completed' }).sort({ createdAt: -1 });
+  if (current) {
+    await Setting.findOneAndUpdate(
+      { _id: 'currentCycle' },
+      { value: current._id },
+      { upsert: true, new: true },
+    );
+  }
+  return current;
+}
+
+async function assertCurrentCycle(cycle) {
+  const current = await getCurrentCycle();
+  if (!current || String(current._id) !== String(cycle._id)) {
+    throw new AppError(409, 'This Jangi is no longer the current cycle');
+  }
+  return current;
+}
+
 /** A cycle plus everything the screens need. Phone numbers stay private. */
-async function cycleView(cycle, viewer) {
+async function cycleView(cycle, viewer, currentCycleId) {
   const [users, payments] = await Promise.all([
     User.find({ _id: { $in: cycle.members.map((m) => m.user) } }),
     Payment.find({ cycle: cycle._id, status: { $ne: 'failed' } }),
@@ -65,7 +92,15 @@ async function cycleView(cycle, viewer) {
     id: String(cycle._id),
     name: cycle.name,
     frequency: cycle.frequency,
+    startMonth: cycle.startMonth || null,
+    endMonth: cycle.endMonth || null,
     startDate: cycle.startDate,
+    endDate: cycle.endDate || null,
+    months: cycle.months || null,
+    projectedTurns: projectedTurns(cycle.members, cycle.amounts),
+    fullMembers: cycle.members.filter((member) => member.plan === 'FULL').length,
+    halfMembers: cycle.members.filter((member) => member.plan === 'HALF').length,
+    isCurrent: currentCycleId ? String(cycle._id) === String(currentCycleId) : false,
     status: cycle.status,
     amounts: cycle.amounts,
     turns: cycle.turns || null,
@@ -173,40 +208,52 @@ export function createRouter(gateway) {
   });
 
   r.get('/cycles', async (req, res) => {
-    const cycles = await Cycle.find().sort({ createdAt: -1 }).limit(20);
-    res.json(await Promise.all(cycles.map((c) => cycleView(c, req.user))));
+    const cycle = await getCurrentCycle();
+    res.json(cycle ? [await cycleView(cycle, req.user, cycle._id)] : []);
   });
 
   r.post('/cycles/:id/join', async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'open') throw new AppError(409, 'This cycle is closed to new members');
     if (!req.user.plan) throw new AppError(409, 'Choose your name first');
     const mine = cycle.members.find((m) => String(m.user) === String(req.user._id));
+    const proposedMembers = cycle.members.map((member) => ({
+      plan: String(member.user) === String(req.user._id) ? req.user.plan : member.plan,
+    }));
+    if (!mine) proposedMembers.push({ plan: req.user.plan });
+    const turns = projectedTurns(proposedMembers, cycle.amounts);
+    if (cycle.months && turns > cycle.months) {
+      throw new AppError(409, `This cycle has space for ${cycle.months} payout months; this name would require ${turns}.`);
+    }
     if (mine) mine.plan = req.user.plan;
     else cycle.members.push({ user: req.user._id, plan: req.user.plan });
     await cycle.save();
-    res.json(await cycleView(cycle, req.user));
+    res.json(await cycleView(cycle, req.user, current._id));
   });
 
   r.post('/cycles/:id/draw', async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'active') throw new AppError(409, 'The draw opens when the cycle starts');
     drawTurn(cycle.members, req.user._id, cycle.amounts, cycle.turns);
     await cycle.save(); // fails if someone else drew at the same moment
-    res.json(await cycleView(cycle, req.user));
+    res.json(await cycleView(cycle, req.user, current._id));
   });
 
   r.post('/cycles/:id/keep', async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    const current = await assertCurrentCycle(cycle);
     const me = cycle.members.find((m) => String(m.user) === String(req.user._id));
     if (!me?.position) throw new AppError(409, 'Draw a position first');
     me.locked = true;
     await cycle.save();
-    res.json(await cycleView(cycle, req.user));
+    res.json(await cycleView(cycle, req.user, current._id));
   });
 
   r.post('/cycles/:id/pay', limit, async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    await assertCurrentCycle(cycle);
     const service = oneOf(req.body.service, ['MTN', 'ORANGE'], 'network');
     res.json(await payContribution(gateway, { cycle, user: req.user, phone: req.body.phone, service }));
   });
@@ -248,6 +295,14 @@ export function createRouter(gateway) {
   // ---------- Administrator ----------
   const a = Router();
   a.use(admin);
+
+  a.get('/cycles', async (req, res) => {
+    const [cycles, current] = await Promise.all([
+      Cycle.find().sort({ createdAt: -1 }).limit(50),
+      getCurrentCycle(),
+    ]);
+    res.json(await Promise.all(cycles.map((cycle) => cycleView(cycle, req.user, current?._id))));
+  });
 
   a.get('/summary', async (_req, res) => {
     const [members, pending, activeCycles, sums, waiting] = await Promise.all([
@@ -318,26 +373,49 @@ export function createRouter(gateway) {
   });
 
   a.post('/cycles', async (req, res) => {
-    const startDate = new Date(req.body.startDate);
-    if (Number.isNaN(startDate.getTime())) throw new AppError(400, 'Enter the start date as YYYY-MM-DD');
-    const cycle = await Cycle.create({
-      name: text(req.body.name, 2, 80, 'Cycle name'),
-      frequency: oneOf(req.body.frequency, ['daily', 'weekly', 'monthly'], 'frequency'),
-      startDate,
-      amounts: await getAmounts(),
-    });
-    res.status(201).json(await cycleView(cycle, req.user));
+    const name = text(req.body.name, 2, 80, 'Cycle name');
+    const range = parseMonthRange(req.body.startMonth, req.body.endMonth);
+    const amounts = await getAmounts();
+    const session = await Cycle.startSession();
+    let cycle;
+    try {
+      await session.withTransaction(async () => {
+        const active = await Cycle.findOne({ status: 'active' }).session(session);
+        if (active) throw new AppError(409, 'Finish the active Jangi cycle before creating another current cycle.');
+        await Cycle.updateMany(
+          { status: 'open' },
+          { $set: { status: 'archived' } },
+          { session },
+        );
+        [cycle] = await Cycle.create([{
+          name,
+          frequency: 'monthly',
+          ...range,
+          amounts,
+        }], { session });
+        await Setting.findOneAndUpdate(
+          { _id: 'currentCycle' },
+          { value: cycle._id },
+          { upsert: true, new: true, session },
+        );
+      });
+    } finally {
+      await session.endSession();
+    }
+    res.status(201).json(await cycleView(cycle, req.user, cycle._id));
   });
 
   a.post('/cycles/:id/start', async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'open') throw new AppError(409, 'This cycle has already started');
     const turns = countTurns(cycle.members, cycle.amounts);
     if (turns < 2) throw new AppError(409, 'A cycle needs at least two turns');
+    assertTermMatchesTurns(cycle.months, turns);
     cycle.turns = turns;
     cycle.status = 'active';
     await cycle.save();
-    res.json(await cycleView(cycle, req.user));
+    res.json(await cycleView(cycle, req.user, current._id));
   });
 
   a.delete('/cycles/:id', async (req, res) => {
@@ -350,16 +428,18 @@ export function createRouter(gateway) {
   // Give positions to members who have not drawn.
   a.post('/cycles/:id/draw-rest', async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'active') throw new AppError(409, 'Start the cycle first');
     for (const m of cycle.members.filter((x) => !x.position)) {
       drawTurn(cycle.members, m.user, cycle.amounts, cycle.turns);
     }
     await cycle.save();
-    res.json(await cycleView(cycle, req.user));
+    res.json(await cycleView(cycle, req.user, current._id));
   });
 
   a.post('/cycles/:id/payout', async (req, res) => {
     const cycle = await findCycle(req.params.id);
+    await assertCurrentCycle(cycle);
     const method = oneOf(req.body.method, ['mesomb', 'cash'], 'method');
     const service = method === 'mesomb' ? oneOf(req.body.service, ['MTN', 'ORANGE'], 'network') : undefined;
     res.json(await payOut(gateway, { cycle, userId: req.body.userId, method, service, note: req.body.note }));

@@ -32,6 +32,48 @@ export function countTurns(members, amounts) {
   return full + half / k;
 }
 
+export function projectedTurns(members, amounts) {
+  const k = halvesPerTurn(amounts);
+  const full = members.filter((member) => member.plan === 'FULL').length;
+  const half = members.filter((member) => member.plan === 'HALF').length;
+  return full + Math.ceil(half / k);
+}
+
+function parseCalendarMonth(value) {
+  if (typeof value !== 'string' || !/^(\d{4})-(\d{2})$/.test(value)) {
+    throw new AppError(400, 'Choose a start and end month');
+  }
+  const [year, month] = value.split('-').map(Number);
+  if (year < 100 || month < 1 || month > 12) throw new AppError(400, 'Choose a valid month');
+  return { year, month };
+}
+
+export function countMonthsInclusive(startMonth, endMonth) {
+  const start = parseCalendarMonth(startMonth);
+  const end = parseCalendarMonth(endMonth);
+  const months = (end.year - start.year) * 12 + end.month - start.month + 1;
+  if (months < 1) throw new AppError(400, 'End month must be on or after start month');
+  return months;
+}
+
+export function parseMonthRange(startMonth, endMonth) {
+  const start = parseCalendarMonth(startMonth);
+  const end = parseCalendarMonth(endMonth);
+  return {
+    startMonth,
+    endMonth,
+    startDate: new Date(Date.UTC(start.year, start.month - 1, 1)),
+    endDate: new Date(Date.UTC(end.year, end.month, 0, 23, 59, 59, 999)),
+    months: countMonthsInclusive(startMonth, endMonth),
+  };
+}
+
+export function assertTermMatchesTurns(months, turns) {
+  if (months != null && months !== turns) {
+    throw new AppError(409, `This roster needs ${turns} payout months, but the selected range has ${months}. Adjust the roster or months.`);
+  }
+}
+
 /** What a member collects on their turn: exactly what they pay over the whole cycle. */
 export const payoutAmount = (plan, amounts, turns) => amounts[plan] * turns;
 
