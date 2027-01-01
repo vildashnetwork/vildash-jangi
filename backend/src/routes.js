@@ -6,12 +6,18 @@ import {
   DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, paidContributionCount,
   paidContributionRounds, parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from './logic.js';
-import { Announcement, ChatAppearance, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
+import {
+  Announcement, ChatAppearance, Cycle, FundAccount, FundTransaction, Message, Payment,
+  PushToken, Setting, UploadPermit, User, WebPushSubscription,
+} from './models.js';
 import { broadcastChatAppearance, chatMessageView, getChatAppearance } from './chatRealtime.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
 import { paymentCsv, paymentCsvHeader, reportDateRange } from './reports.js';
 import { contributeToFund, fundSnapshot, fundTotals, refreshFund, resolveFund, withdrawSavings } from './funds.js';
-import { isExpoPushToken, notifyUsers, sendPush } from './notifications.js';
+import {
+  getWebPushPublicKey, isExpoPushToken, notifyUsers, sendPush, sendWebPush,
+  validateWebPushSubscription,
+} from './notifications.js';
 import { createUploadSignature } from './cloudinaryUploads.js';
 import { getLinkPreview, LinkPreviewError } from './chatLinkPreview.js';
 import { createLiveKitParticipantToken } from './livekitToken.js';
@@ -243,27 +249,73 @@ export function createRouter(gateway, { chatCallSessions } = {}) {
 
   r.use(approved);
 
+  r.get('/notifications/web-vapid-key', (_req, res) => {
+    try { res.json({ publicKey: getWebPushPublicKey() }); }
+    catch { throw new AppError(503, 'Web push notifications are not configured on this server'); }
+  });
+
+  r.post('/notifications/web-subscription', limit, async (req, res) => {
+    let subscription;
+    try { subscription = validateWebPushSubscription(req.body); }
+    catch (error) { throw new AppError(400, error.message); }
+    try { getWebPushPublicKey(); }
+    catch { throw new AppError(503, 'Web push notifications are not configured on this server'); }
+    const existing = await WebPushSubscription.findOne({ endpoint: subscription.endpoint }).select('user');
+    if (existing && String(existing.user) !== String(req.user._id)) {
+      throw new AppError(409, 'This browser subscription is already linked to another account');
+    }
+    await WebPushSubscription.findOneAndUpdate(
+      { endpoint: subscription.endpoint },
+      { $set: { user: req.user._id, keys: subscription.keys, chatEnabled: true } },
+      { upsert: true, new: true, setDefaultsOnInsert: true, runValidators: true },
+    );
+    res.status(204).end();
+  });
+
+  r.delete('/notifications/web-subscription', async (req, res) => {
+    let url;
+    try { url = new URL(text(req.body.endpoint, 8, 2048, 'Subscription endpoint')); }
+    catch (error) { throw new AppError(400, error.message || 'Invalid subscription endpoint'); }
+    await WebPushSubscription.deleteOne({ user: req.user._id, endpoint: url.href });
+    res.json({ ok: true });
+  });
+
   r.get('/notifications/chat', async (req, res) => {
-    const tokens = await PushToken.find({ user: req.user._id }).select('chatEnabled').lean();
-    res.json({ enabled: tokens.every((token) => token.chatEnabled !== false) });
+    const [tokens, subscriptions] = await Promise.all([
+      PushToken.find({ user: req.user._id }).select('chatEnabled').lean(),
+      WebPushSubscription.find({ user: req.user._id }).select('chatEnabled').lean(),
+    ]);
+    const devices = [...tokens, ...subscriptions];
+    res.json({ enabled: devices.length ? devices.every((device) => device.chatEnabled !== false) : true });
   });
 
   r.put('/notifications/chat', async (req, res) => {
     if (typeof req.body.enabled !== 'boolean') throw new AppError(400, 'Choose whether chat notifications are enabled');
-    await PushToken.updateMany({ user: req.user._id }, { $set: { chatEnabled: req.body.enabled } });
+    await Promise.all([
+      PushToken.updateMany({ user: req.user._id }, { $set: { chatEnabled: req.body.enabled } }),
+      WebPushSubscription.updateMany({ user: req.user._id }, { $set: { chatEnabled: req.body.enabled } }),
+    ]);
     res.json({ enabled: req.body.enabled });
   });
 
   r.post('/notifications/chat/test', limit, async (req, res) => {
-    const tokens = await PushToken.distinct('token', { user: req.user._id, chatEnabled: { $ne: false } });
-    if (!tokens.length) throw new AppError(409, 'Register a device for notifications and enable chat alerts first');
-    const invalid = await sendPush(tokens, {
+    const [tokens, subscriptions] = await Promise.all([
+      PushToken.distinct('token', { user: req.user._id, chatEnabled: { $ne: false } }),
+      WebPushSubscription.find({ user: req.user._id, chatEnabled: { $ne: false } }).select('endpoint keys').lean(),
+    ]);
+    if (!tokens.length && !subscriptions.length) throw new AppError(409, 'Register a device for notifications and enable chat alerts first');
+    const payload = {
       title: 'Vildash Jangi chat',
       body: 'Your chat notifications are working.',
       data: { screen: 'Chat' },
-    });
+    };
+    const results = await Promise.all([
+      tokens.length ? sendPush(tokens, payload) : [],
+      subscriptions.length ? sendWebPush(subscriptions, payload) : { sent: 0, invalid: [] },
+    ]);
+    const invalid = results[0];
     if (invalid.length) await PushToken.deleteMany({ user: req.user._id, token: { $in: invalid } });
-    res.json({ sent: tokens.length - invalid.length });
+    res.json({ sent: tokens.length - invalid.length + results[1].sent });
   });
 
   r.get('/amounts', async (_req, res) => res.json(await getAmounts()));

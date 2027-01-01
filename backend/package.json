@@ -20,6 +20,7 @@
     "jsonwebtoken": "^9.0.2",
     "livekit-server-sdk": "^2.21.0",
     "mongoose": "^9.14.2",
-    "socket.io": "^4.8.1"
+    "socket.io": "^4.8.1",
+    "web-push": "^4.0.0"
   }
 }

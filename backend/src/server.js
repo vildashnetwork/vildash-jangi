@@ -9,9 +9,9 @@ import { userFromToken } from './auth.js';
 import { createGateway } from './mesomb.js';
 import {
   ChatAppearance, ContributionSlot, FundAccount, FundTransaction, Message, Payment,
-  PayoutSlot, PushToken, UploadPermit, User,
+  PayoutSlot, PushToken, UploadPermit, User, WebPushSubscription,
 } from './models.js';
-import { notifyUsers } from './notifications.js';
+import { configureWebPush, notifyUsers } from './notifications.js';
 import { validateChatMessage } from './chat.js';
 import { attachChatNamespace } from './chatRealtime.js';
 import { createChatCallSessions } from './chatCallSessions.js';
@@ -23,6 +23,7 @@ const { MONGODB_URI, JWT_SECRET, PORT = 4000, CORS_ORIGIN } = process.env;
 if (!MONGODB_URI || !JWT_SECRET || JWT_SECRET.length < 32) {
   throw new Error('Set MONGODB_URI and a JWT_SECRET of at least 32 characters in .env');
 }
+configureWebPush();
 
 await mongoose.connect(MONGODB_URI);
 for (const legacyIndex of [
@@ -38,6 +39,7 @@ for (const legacyIndex of [
 await Promise.all([
   User.init(), Payment.init(), ContributionSlot.init(), PayoutSlot.init(), FundAccount.init(),
   FundTransaction.init(), PushToken.init(), UploadPermit.init(), ChatAppearance.init(),
+  WebPushSubscription.init(),
 ]);
 await migrateContributionSlots();
 const gateway = await createGateway();

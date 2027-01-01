@@ -175,6 +175,16 @@ export const PushToken = model('PushToken', new Schema({
   chatEnabled: { type: Boolean, default: true },
 }, { timestamps: true }));
 
+export const WebPushSubscription = model('WebPushSubscription', new Schema({
+  user: ref('User'),
+  endpoint: { type: String, required: true, unique: true },
+  keys: {
+    p256dh: { type: String, required: true },
+    auth: { type: String, required: true },
+  },
+  chatEnabled: { type: Boolean, default: true },
+}, { timestamps: true }));
+
 export const UploadPermit = model('UploadPermit', new Schema({
   user: ref('User'),
   publicId: { type: String, required: true, unique: true },

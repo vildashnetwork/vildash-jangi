@@ -45,6 +45,12 @@ can use `http://10.0.2.2:4000`; `localhost` on a physical phone points to the ph
 Push notifications require an EAS project ID and a physical-device development or
 production build; configure EAS in `mobile` with `npx eas-cli build:configure` before
 testing them. The generated EAS project ID must be present in `app.json`.
+Web chat notifications use the `WEB_PUSH_VAPID_PUBLIC_KEY` and
+`WEB_PUSH_VAPID_PRIVATE_KEY` pair in `backend\.env`; generate a pair with
+`npx web-push generate-vapid-keys` if one is not already configured. Keep the
+private key on the server; the app fetches only the public key for browser
+subscriptions. Web push requires HTTPS in production (localhost is allowed for
+development).
 LiveKit calls also need a custom native development or production build (Expo Go
 does not include the WebRTC native module). The web client can see and join call
 sessions but uses the installed Android/iOS app for camera and microphone media.

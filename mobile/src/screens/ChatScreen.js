@@ -12,6 +12,9 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { io } from 'socket.io-client';
 import { BASE_URL, api, getToken } from '../api';
 import { useThemeColors } from '../theme';
+import {
+  getWebPushSubscriptionEndpoint, registerWebPushNotifications, unsubscribeWebPushNotifications,
+} from '../notifications';
 import ChatVideoCallRoom from '../components/ChatVideoCallRoom';
 
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
@@ -46,6 +49,8 @@ function LinkPreview({ url, palette, onOpen }) {
   const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     let active = true;
+    setPreview(null);
+    setUnavailable(false);
     api('/chat/link-preview', { method: 'POST', body: { url } })
       .then(({ preview: result }) => { if (active) setPreview(result); })
       .catch(() => { if (active) setUnavailable(true); });
@@ -93,6 +98,7 @@ export default function ChatScreen({ user }) {
   const [showMembers, setShowMembers] = useState(false);
   const [showMedia, setShowMedia] = useState(false);
   const [sharedMedia, setSharedMedia] = useState([]);
+  const [mediaLoading, setMediaLoading] = useState(false);
   const [appearance, setAppearance] = useState({ preset: 'classic', backgroundImage: null });
   const [showAppearance, setShowAppearance] = useState(false);
   const [showChatSettings, setShowChatSettings] = useState(false);
@@ -291,7 +297,18 @@ export default function ChatScreen({ user }) {
   const toggleChatNotifications = async (enabled) => {
     const previous = chatNotificationsEnabled;
     setChatNotificationsEnabled(enabled);
-    try { await api('/notifications/chat', { method: 'PUT', body: { enabled } }); }
+    try {
+      if (Platform.OS === 'web' && enabled) {
+        const { publicKey } = await api('/notifications/web-vapid-key');
+        const subscription = await registerWebPushNotifications(publicKey);
+        await api('/notifications/web-subscription', { method: 'POST', body: subscription });
+      } else if (Platform.OS === 'web') {
+        const endpoint = await getWebPushSubscriptionEndpoint();
+        if (endpoint) await api('/notifications/web-subscription', { method: 'DELETE', body: { endpoint } });
+        await unsubscribeWebPushNotifications();
+      }
+      await api('/notifications/chat', { method: 'PUT', body: { enabled } });
+    }
     catch (settingsError) {
       setChatNotificationsEnabled(previous);
       setError(settingsError.message);
@@ -467,6 +484,7 @@ export default function ChatScreen({ user }) {
 
   const loadSharedMedia = async () => {
     setShowMedia(true);
+    setMediaLoading(true);
     try {
       const result = await api('/chat/media');
       setSharedMedia(result.media || []);
@@ -474,16 +492,19 @@ export default function ChatScreen({ user }) {
       setMediaHasMore(Boolean(result.hasMore));
     }
     catch (mediaError) { setError(mediaError.message); }
+    finally { setMediaLoading(false); }
   };
 
   const loadOlderSharedMedia = async () => {
-    if (!mediaCursor || !mediaHasMore) return;
+    if (!mediaCursor || !mediaHasMore || mediaLoading) return;
+    setMediaLoading(true);
     try {
       const result = await api(`/chat/media?before=${encodeURIComponent(mediaCursor)}`);
       setSharedMedia((current) => [...current, ...(result.media || [])]);
       setMediaCursor(result.nextCursor || null);
       setMediaHasMore(Boolean(result.hasMore));
     } catch (mediaError) { setError(mediaError.message); }
+    finally { setMediaLoading(false); }
   };
 
   const openGallery = (item, items) => {
@@ -639,7 +660,6 @@ export default function ChatScreen({ user }) {
             }}
             scrollEventThrottle={100}
             onContentSizeChange={() => { if (nearBottom.current && !loadingOlder) listRef.current?.scrollToEnd({ animated: false }); }}
-            onEndReached={() => { if (hasMore && !loadingOlder) loadEarlier(); }} onEndReachedThreshold={0.05}
             ListHeaderComponent={hasMore ? <Pressable disabled={loadingOlder} onPress={loadEarlier} style={styles.loadEarlier}>
               {loadingOlder ? <ActivityIndicator size="small" color={palette.accent} /> : <Ionicons name="chevron-up" size={16} color={palette.accent} />}
               <Text style={{ color: palette.accent, fontWeight: '700' }}>Load earlier messages</Text>
@@ -740,7 +760,9 @@ export default function ChatScreen({ user }) {
                     ? <Image source={{ uri: item.thumbnailUrl }} style={styles.galleryImage} />
                     : <Ionicons name="play-circle" size={34} color={palette.accent} />}
               </Pressable>}
-              ListFooterComponent={mediaHasMore ? <Pressable onPress={loadOlderSharedMedia} style={styles.loadEarlier}><Text style={{ color: palette.accent }}>Load older shared media</Text></Pressable> : null}
+              ListFooterComponent={mediaHasMore ? <Pressable disabled={mediaLoading} onPress={loadOlderSharedMedia} style={styles.loadEarlier}>
+                {mediaLoading ? <ActivityIndicator size="small" color={palette.accent} /> : <Text style={{ color: palette.accent }}>Load older shared media</Text>}
+              </Pressable> : null}
               ListEmptyComponent={<Text style={{ color: palette.muted, padding: 18 }}>No shared photos or videos yet.</Text>} />
           </View>
         </View>
