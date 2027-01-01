@@ -51,7 +51,9 @@ Web chat notifications use the `WEB_PUSH_VAPID_PUBLIC_KEY` and
 `npx web-push generate-vapid-keys` if one is not already configured. Keep the
 private key on the server; the app fetches only the public key for browser
 subscriptions. Web push requires HTTPS in production (localhost is allowed for
-development).
+development). Web sign-in is restored from browser storage after reload and remains
+valid for 30 days; signing out removes the saved session. Native sign-in continues
+to use secure device storage.
 Native LiveKit calls need a custom development or production build (Expo Go does
 not include the WebRTC native module). Browser calls use LiveKit directly and need
 HTTPS plus camera and microphone permissions.

@@ -19,7 +19,7 @@ export async function checkPassword(password, stored) {
 }
 
 export const signToken = (user) =>
-  jwt.sign({ sub: String(user._id), v: user.tokenVersion }, process.env.JWT_SECRET, { expiresIn: '7d' });
+  jwt.sign({ sub: String(user._id), v: user.tokenVersion }, process.env.JWT_SECRET, { expiresIn: '30d' });
 
 /** Reads the user on every call, so suspension takes effect immediately. */
 export async function userFromToken(token) {

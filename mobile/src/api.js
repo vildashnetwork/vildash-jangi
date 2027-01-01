@@ -8,17 +8,25 @@ let onSignedOut = () => {};
 export const getToken = () => token;
 export const setSignOutHandler = (fn) => { onSignedOut = fn; };
 
-// SecureStore does not exist on web; there the session lasts until the tab reloads.
 export async function loadToken() {
-  if (Platform.OS !== 'web') token = await SecureStore.getItemAsync('token');
+  if (Platform.OS === 'web') {
+    token = window.localStorage.getItem('token');
+  } else {
+    token = await SecureStore.getItemAsync('token');
+  }
   return token;
 }
 
 export async function saveToken(value) {
   token = value;
-  if (Platform.OS === 'web') return;
-  if (value) await SecureStore.setItemAsync('token', value);
-  else await SecureStore.deleteItemAsync('token');
+  if (Platform.OS === 'web') {
+    if (value) window.localStorage.setItem('token', value);
+    else window.localStorage.removeItem('token');
+  } else if (value) {
+    await SecureStore.setItemAsync('token', value);
+  } else {
+    await SecureStore.deleteItemAsync('token');
+  }
 }
 
 export async function api(path, { method = 'GET', body } = {}) {
