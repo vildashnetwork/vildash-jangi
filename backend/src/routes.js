@@ -286,7 +286,10 @@ export function createRouter(gateway, { chatCallSessions } = {}) {
       WebPushSubscription.find({ user: req.user._id }).select('chatEnabled').lean(),
     ]);
     const devices = [...tokens, ...subscriptions];
-    res.json({ enabled: devices.length ? devices.every((device) => device.chatEnabled !== false) : true });
+    res.json({
+      enabled: devices.length > 0 && devices.every((device) => device.chatEnabled !== false),
+      registered: devices.length > 0,
+    });
   });
 
   r.put('/notifications/chat', async (req, res) => {
@@ -295,7 +298,11 @@ export function createRouter(gateway, { chatCallSessions } = {}) {
       PushToken.updateMany({ user: req.user._id }, { $set: { chatEnabled: req.body.enabled } }),
       WebPushSubscription.updateMany({ user: req.user._id }, { $set: { chatEnabled: req.body.enabled } }),
     ]);
-    res.json({ enabled: req.body.enabled });
+    const [hasPushToken, hasWebSubscription] = await Promise.all([
+      PushToken.exists({ user: req.user._id }),
+      WebPushSubscription.exists({ user: req.user._id }),
+    ]);
+    res.json({ enabled: req.body.enabled, registered: Boolean(hasPushToken || hasWebSubscription) });
   });
 
   r.post('/notifications/chat/test', limit, async (req, res) => {

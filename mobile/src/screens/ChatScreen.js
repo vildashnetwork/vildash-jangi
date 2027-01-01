@@ -13,7 +13,8 @@ import { io } from 'socket.io-client';
 import { BASE_URL, api, getToken } from '../api';
 import { useThemeColors } from '../theme';
 import {
-  getWebPushSubscriptionEndpoint, registerWebPushNotifications, unsubscribeWebPushNotifications,
+  getWebPushSubscriptionEndpoint, registerPushNotifications, registerWebPushNotifications,
+  unsubscribeWebPushNotifications,
 } from '../notifications';
 import ChatVideoCallRoom from '../components/ChatVideoCallRoom';
 
@@ -103,6 +104,9 @@ export default function ChatScreen({ user }) {
   const [showAppearance, setShowAppearance] = useState(false);
   const [showChatSettings, setShowChatSettings] = useState(false);
   const [chatNotificationsEnabled, setChatNotificationsEnabled] = useState(true);
+  const [chatNotificationsRegistered, setChatNotificationsRegistered] = useState(false);
+  const [notificationToggleBusy, setNotificationToggleBusy] = useState(false);
+  const [notificationTestBusy, setNotificationTestBusy] = useState(false);
   const [notificationTestStatus, setNotificationTestStatus] = useState('');
   const [uploadProgress, setUploadProgress] = useState(0);
   const [mediaCursor, setMediaCursor] = useState(null);
@@ -290,37 +294,50 @@ export default function ChatScreen({ user }) {
     setNotificationTestStatus('');
     try {
       const result = await api('/notifications/chat');
-      setChatNotificationsEnabled(result.enabled !== false);
+      setChatNotificationsRegistered(Boolean(result.registered));
+      setChatNotificationsEnabled(Boolean(result.registered && result.enabled));
     } catch (settingsError) { setError(settingsError.message); }
   };
 
   const toggleChatNotifications = async (enabled) => {
     const previous = chatNotificationsEnabled;
+    setNotificationToggleBusy(true);
     setChatNotificationsEnabled(enabled);
     try {
       if (Platform.OS === 'web' && enabled) {
         const { publicKey } = await api('/notifications/web-vapid-key');
         const subscription = await registerWebPushNotifications(publicKey);
         await api('/notifications/web-subscription', { method: 'POST', body: subscription });
+        setChatNotificationsRegistered(true);
       } else if (Platform.OS === 'web') {
         const endpoint = await getWebPushSubscriptionEndpoint();
         if (endpoint) await api('/notifications/web-subscription', { method: 'DELETE', body: { endpoint } });
         await unsubscribeWebPushNotifications();
+        setChatNotificationsRegistered(false);
+      } else if (enabled) {
+        const token = await registerPushNotifications();
+        if (!token) throw new Error('Allow notifications on a physical device and ensure the EAS project ID is configured.');
+        await api('/notifications/token', { method: 'POST', body: { token } });
+        setChatNotificationsRegistered(true);
       }
       await api('/notifications/chat', { method: 'PUT', body: { enabled } });
     }
     catch (settingsError) {
       setChatNotificationsEnabled(previous);
       setError(settingsError.message);
+    } finally {
+      setNotificationToggleBusy(false);
     }
   };
 
   const sendTestNotification = async () => {
+    setNotificationTestBusy(true);
     setNotificationTestStatus('');
     try {
       const result = await api('/notifications/chat/test', { method: 'POST', body: {} });
       setNotificationTestStatus(`Test sent to ${result.sent} registered device${result.sent === 1 ? '' : 's'}.`);
     } catch (testError) { setNotificationTestStatus(testError.message); }
+    finally { setNotificationTestBusy(false); }
   };
 
   const loadMemberSummary = async (member) => {
@@ -820,14 +837,20 @@ export default function ChatScreen({ user }) {
         <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => setShowChatSettings(false)} />
           <View style={[styles.sheet, { backgroundColor: palette.surface }]}>
             <View style={styles.rowBetween}><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Chat notifications</Text><Pressable onPress={() => setShowChatSettings(false)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
-            <Pressable onPress={() => toggleChatNotifications(!chatNotificationsEnabled)} style={styles.actionRow}>
-              <Ionicons name={chatNotificationsEnabled ? 'notifications' : 'notifications-off'} size={21} color={palette.accent} />
+            <Pressable disabled={notificationToggleBusy} onPress={() => toggleChatNotifications(!chatNotificationsEnabled)} style={styles.actionRow}>
+              {notificationToggleBusy
+                ? <ActivityIndicator size="small" color={palette.accent} />
+                : <Ionicons name={chatNotificationsEnabled ? 'notifications' : 'notifications-off'} size={21} color={palette.accent} />}
               <Text style={{ color: palette.ink, flex: 1 }}>Message and call alerts</Text>
               <Ionicons name={chatNotificationsEnabled ? 'checkbox' : 'square-outline'} size={22} color={palette.accent} />
             </Pressable>
+            {!chatNotificationsRegistered && <Text style={{ color: palette.warning, fontSize: 12 }}>
+              No device is registered yet. Turn alerts on to register this browser or device.
+            </Text>}
             <Text style={{ color: palette.muted, fontSize: 12 }}>Alerts are suppressed while you are actively using the chat.</Text>
-            <Pressable onPress={sendTestNotification} style={[styles.primaryAction, { backgroundColor: palette.accent }]}>
-              <Text style={{ color: '#fff', fontWeight: '800' }}>Send test notification</Text>
+            <Pressable disabled={!chatNotificationsRegistered || !chatNotificationsEnabled || notificationTestBusy}
+              onPress={sendTestNotification} style={[styles.primaryAction, { backgroundColor: palette.accent, opacity: !chatNotificationsRegistered || !chatNotificationsEnabled || notificationTestBusy ? 0.55 : 1 }]}>
+              {notificationTestBusy ? <ActivityIndicator size="small" color="#fff" /> : <Text style={{ color: '#fff', fontWeight: '800' }}>Send test notification</Text>}
             </Pressable>
             {!!notificationTestStatus && <Text style={{ color: notificationTestStatus.includes('sent') ? palette.success : palette.danger, fontSize: 12 }}>{notificationTestStatus}</Text>}
           </View>
