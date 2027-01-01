@@ -8,6 +8,12 @@ import {
   confirm, day, money, notify, planName, useAction, useLoad,
 } from '../ui';
 
+const monthLabel = (value) => new Date(`${value}-01T00:00:00Z`).toLocaleDateString('en-GB', {
+  month: 'short',
+  year: 'numeric',
+  timeZone: 'UTC',
+});
+
 const load = async () => {
   const [cycles, payments, news] = await Promise.all([api('/cycles'), api('/payments/mine'), api('/announcements')]);
   return { cycles, payments, news };

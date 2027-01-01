@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  assertTermMatchesTurns, assertWithdrawable, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate,
+  assertTermMatchesTurns, assertWithdrawable, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from '../src/logic.js';
 import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
 
@@ -45,6 +45,9 @@ test('cycle term must exactly match calculated payout turns', () => {
   assert.doesNotThrow(() => assertTermMatchesTurns(4, 4));
   assert.doesNotThrow(() => assertTermMatchesTurns(null, 4));
   assert.throws(() => assertTermMatchesTurns(3, 4), /needs 4 payout months/);
+  assert.equal(validateCycleStart(roster(0, 20), amounts, 1), 1);
+  assert.throws(() => validateCycleStart(roster(1, 0), amounts, 1), /at least two members/);
+  assert.throws(() => validateCycleStart(roster(1, 20), amounts, 1), /needs 2 payout months/);
 });
 
 test('500 random draws with reshuffles always fill every turn exactly', () => {

@@ -115,7 +115,8 @@ export function Stat({ label, value }) {
 export function Badge({ status }) {
   const palette = useThemeColors();
   const color = ['success', 'approved', 'active'].includes(status) ? palette.success
-    : ['failed', 'suspended'].includes(status) ? palette.danger : palette.warning;
+    : ['failed', 'suspended'].includes(status) ? palette.danger
+      : status === 'archived' ? palette.muted : palette.warning;
   return <Text style={[styles.badge, { color, borderColor: color }]}>{status.toUpperCase()}</Text>;
 }
 

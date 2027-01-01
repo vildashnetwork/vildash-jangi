@@ -2,8 +2,8 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
 import {
-  AppError, assertTermMatchesTurns, DEFAULT_AMOUNTS, countTurns, drawTurn, halvesPerTurn, normalizePhone,
-  parseMonthRange, payoutAmount, projectedTurns, roundDueDate,
+  AppError, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone,
+  parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from './logic.js';
 import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
@@ -298,7 +298,7 @@ export function createRouter(gateway) {
 
   a.get('/cycles', async (req, res) => {
     const [cycles, current] = await Promise.all([
-      Cycle.find().sort({ createdAt: -1 }).limit(50),
+      Cycle.find().sort({ createdAt: -1 }).limit(20),
       getCurrentCycle(),
     ]);
     res.json(await Promise.all(cycles.map((cycle) => cycleView(cycle, req.user, current?._id))));
@@ -374,6 +374,9 @@ export function createRouter(gateway) {
 
   a.post('/cycles', async (req, res) => {
     const name = text(req.body.name, 2, 80, 'Cycle name');
+    const selectedAdminPlan = req.body.adminPlan || req.user.plan;
+    if (!selectedAdminPlan) throw new AppError(409, 'Choose your full or half name before creating the cycle.');
+    const adminPlan = oneOf(selectedAdminPlan, ['FULL', 'HALF'], 'your Jangi name');
     const range = parseMonthRange(req.body.startMonth, req.body.endMonth);
     const amounts = await getAmounts();
     const session = await Cycle.startSession();
@@ -382,6 +385,11 @@ export function createRouter(gateway) {
       await session.withTransaction(async () => {
         const active = await Cycle.findOne({ status: 'active' }).session(session);
         if (active) throw new AppError(409, 'Finish the active Jangi cycle before creating another current cycle.');
+        await User.updateOne(
+          { _id: req.user._id },
+          { $set: { plan: adminPlan } },
+          { session },
+        );
         await Cycle.updateMany(
           { status: 'open' },
           { $set: { status: 'archived' } },
@@ -392,6 +400,7 @@ export function createRouter(gateway) {
           frequency: 'monthly',
           ...range,
           amounts,
+          members: [{ user: req.user._id, plan: adminPlan }],
         }], { session });
         await Setting.findOneAndUpdate(
           { _id: 'currentCycle' },
@@ -409,11 +418,18 @@ export function createRouter(gateway) {
     const cycle = await findCycle(req.params.id);
     const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'open') throw new AppError(409, 'This cycle has already started');
-    const turns = countTurns(cycle.members, cycle.amounts);
-    if (turns < 2) throw new AppError(409, 'A cycle needs at least two turns');
-    assertTermMatchesTurns(cycle.months, turns);
+    const existingAdmin = cycle.members.find((member) => String(member.user) === String(req.user._id));
+    const selectedAdminPlan = req.body.adminPlan || req.user.plan;
+    if (!existingAdmin && !selectedAdminPlan) {
+      throw new AppError(409, 'Choose your full or half name before starting; you will be added to the cycle.');
+    }
+    const adminPlan = existingAdmin?.plan || oneOf(selectedAdminPlan, ['FULL', 'HALF'], 'your Jangi name');
+    if (!existingAdmin) cycle.members.push({ user: req.user._id, plan: adminPlan });
+    const turns = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
     cycle.turns = turns;
     cycle.status = 'active';
+    req.user.plan = adminPlan;
+    await req.user.save();
     await cycle.save();
     res.json(await cycleView(cycle, req.user, current._id));
   });

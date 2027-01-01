@@ -23,7 +23,7 @@ on the backend; uploads are signed and limited to 10 MB.
     npm test
     npm run dev
 
-MongoDB must be a replica set (MongoDB Atlas is supported) for safe savings withdrawal reservations.
+MongoDB must be a replica set (MongoDB Atlas is supported) for atomic cycle replacement and safe savings withdrawal reservations.
 
 ## Run the mobile app
 

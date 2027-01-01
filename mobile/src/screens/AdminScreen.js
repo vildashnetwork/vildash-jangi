@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as FileSystem from 'expo-file-system/legacy';
@@ -31,8 +31,8 @@ const load = async () => {
 function useSend(reload) {
   const [busy, run] = useAction();
   const send = (path, method, body, after) => run(async () => {
-    await api(path, { method, body });
-    after?.();
+    const result = await api(path, { method, body });
+    after?.(result);
     await reload();
   });
   return [busy, send];
@@ -169,7 +169,7 @@ function Members({ data, reload }) {
   );
 }
 
-function CycleAdmin({ cycle, reload }) {
+function CycleAdmin({ cycle, reload, adminPlan, user, onUserChange }) {
   const palette = useThemeColors();
   const [busy, send] = useSend(reload);
   const [method, setMethod] = useState('cash');
@@ -241,7 +241,9 @@ function CycleAdmin({ cycle, reload }) {
       {cycle.status === 'open' && (
         <>
           <Button title="Start cycle" busy={busy} onPress={() => confirm('Start cycle', 'No one can join after this.',
-            () => send(`${base}/start`, 'POST'))} />
+            () => send(`${base}/start`, 'POST', { adminPlan }, (result) => {
+              onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
+            }))} />
           <Button danger outline title="Delete" busy={busy} onPress={() => confirm('Delete cycle', cycle.name,
             () => send(base, 'DELETE'))} />
         </>
@@ -260,10 +262,11 @@ function CycleAdmin({ cycle, reload }) {
   );
 }
 
-function Cycles({ data, reload }) {
+function Cycles({ data, reload, user, onUserChange }) {
   const palette = useThemeColors();
   const [busy, send] = useSend(reload);
   const [name, setName] = useState('');
+  const [adminPlan, setAdminPlan] = useState(user?.plan || 'FULL');
   const [filter, setFilter] = useState('all');
   const [startMonth, setStartMonth] = useState(() => {
     const now = new Date();
@@ -273,6 +276,7 @@ function Cycles({ data, reload }) {
     const now = new Date();
     return monthValue(new Date(now.getFullYear(), now.getMonth() + 1, 1));
   });
+  useEffect(() => setAdminPlan(user?.plan || 'FULL'), [user?.plan]);
   const counts = {
     open: data.cycles.filter((cycle) => cycle.status === 'open').length,
     active: data.cycles.filter((cycle) => cycle.status === 'active').length,
@@ -299,6 +303,17 @@ function Cycles({ data, reload }) {
           </View>
         </View>
         <Field label="Cycle name" value={name} onChangeText={setName} placeholder="e.g. January Jangi" />
+        <View style={{ gap: 7 }}>
+          <Muted>Your name in this Jangi · you will be added as a member</Muted>
+          <Choice
+            options={[
+              ['FULL', `Full name · ${money(data.amounts.FULL)}`],
+              ['HALF', `Half name · ${money(data.amounts.HALF)}`],
+            ]}
+            value={adminPlan}
+            onChange={setAdminPlan}
+          />
+        </View>
         <MonthPickerField
           label="Start month"
           value={startMonth}
@@ -307,12 +322,26 @@ function Cycles({ data, reload }) {
             if (month > endMonth) setEndMonth(month);
           }}
         />
-        <MonthPickerField label="End month" value={endMonth} onChange={setEndMonth} />
+        <MonthPickerField
+          label="End month"
+          value={endMonth}
+          onChange={(month) => {
+            setEndMonth(month);
+            if (month < startMonth) setStartMonth(month);
+          }}
+        />
         <View style={{ padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
           <Heading>Monthly schedule</Heading>
           <Muted>Members join this single current cycle. Its payout turns must exactly match the number of selected months before it can start.</Muted>
         </View>
-        <Button title="Create current cycle" busy={busy} onPress={() => send('/admin/cycles', 'POST', { name, startMonth, endMonth }, () => setName(''))} />
+        <Button
+          title="Create current cycle"
+          busy={busy}
+          onPress={() => send('/admin/cycles', 'POST', { name, startMonth, endMonth, adminPlan }, (result) => {
+            setName('');
+            onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
+          })}
+        />
       </Card>
       <View style={{ gap: 10 }}>
         <Heading>Cycle history</Heading>
@@ -333,7 +362,16 @@ function Cycles({ data, reload }) {
           title={data.cycles.length === 0 ? 'No cycles created' : `No ${filter} cycles`}
           message={data.cycles.length === 0 ? 'Create your first Jangi cycle above.' : 'Choose another status to see more cycles.'}
         />
-      ) : cycles.map((cycle) => <CycleAdmin key={cycle.id} cycle={cycle} reload={reload} />)}
+      ) : cycles.map((cycle) => (
+        <CycleAdmin
+          key={cycle.id}
+          cycle={cycle}
+          reload={reload}
+          adminPlan={adminPlan}
+          user={user}
+          onUserChange={onUserChange}
+        />
+      ))}
     </>
   );
 }
@@ -597,7 +635,7 @@ const sectionIcons = {
   settings: 'settings-outline',
 };
 
-export default function AdminScreen() {
+export default function AdminScreen({ user, onUserChange }) {
   const palette = useThemeColors();
   const { data, error, loading, reload } = useLoad(load);
   const [tab, setTab] = useState('overview');
@@ -637,7 +675,7 @@ export default function AdminScreen() {
           );
         })}
       </ScrollView>
-      {data && <Section data={data} reload={reload} />}
+      {data && <Section data={data} reload={reload} user={user} onUserChange={onUserChange} />}
     </Screen>
   );
 }

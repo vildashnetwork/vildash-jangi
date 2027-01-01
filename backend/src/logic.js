@@ -74,6 +74,13 @@ export function assertTermMatchesTurns(months, turns) {
   }
 }
 
+export function validateCycleStart(members, amounts, months) {
+  if (members.length < 2) throw new AppError(409, 'A Jangi cycle needs at least two members');
+  const turns = countTurns(members, amounts);
+  assertTermMatchesTurns(months, turns);
+  return turns;
+}
+
 /** What a member collects on their turn: exactly what they pay over the whole cycle. */
 export const payoutAmount = (plan, amounts, turns) => amounts[plan] * turns;
 

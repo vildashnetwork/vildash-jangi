@@ -188,7 +188,11 @@ function MainTabs({ user, setUser, signOut, pushToken, themeMode, toggleTheme })
             tabBarHideOnKeyboard: true,
           })}
         >
-          {user.role === 'admin' && <Tabs.Screen name="Dashboard" component={AdminScreen} />}
+          {user.role === 'admin' && (
+            <Tabs.Screen name="Dashboard">
+              {() => <AdminScreen user={user} onUserChange={setUser} />}
+            </Tabs.Screen>
+          )}
           <Tabs.Screen name="Jangi">
             {() => (user.plan ? <HomeScreen user={user} /> : <ChooseName onChosen={setUser} />)}
           </Tabs.Screen>
