@@ -111,7 +111,10 @@ function DrawTicket({ cycle, me, onDraw, reload }) {
     carousel.start();
     try {
       const updated = await onDraw();
-      const position = updated.me.position;
+      const position = updated?.me?.position;
+      if (!Number.isInteger(position)) {
+        throw new Error('The server did not return your draw position. Refresh the cycle and try again.');
+      }
       carousel.stop();
       spin.stopAnimation();
       setResultPosition(position);
@@ -175,7 +178,7 @@ function DrawTicket({ cycle, me, onDraw, reload }) {
             transform: [{ perspective: 900 }, { rotateY: flip }],
           }}
         >
-          {resultPosition ? (
+          {resultPosition && !spinning ? (
             <>
               <Muted style={{ color: palette.accentForeground }}>YOUR TURN</Muted>
               <Animated.Text style={{ color: palette.accentForeground, fontSize: 52, lineHeight: 58, fontWeight: '900' }}>
@@ -191,8 +194,14 @@ function DrawTicket({ cycle, me, onDraw, reload }) {
             </>
           )}
         </Animated.View>
-      </Animated.View>
-      <Muted>{resultPosition ? `Turn ${resultPosition} of ${cycle.turns} · your result is saved` : 'Spin the cards to reveal your payout turn.'}</Muted>
+      </View>
+      <Muted>
+        {spinning
+          ? 'Cards are spinning to reveal your turn.'
+          : resultPosition
+            ? `Turn ${resultPosition} of ${cycle.turns} · your result is saved`
+            : 'Spin the cards to reveal your payout turn.'}
+      </Muted>
       {(!me.position || !me.locked) && (
         <Button
           title={spinning ? 'Shuffling cards…' : me.position ? 'Shuffle again' : 'Shuffle and draw my turn'}
@@ -209,29 +218,18 @@ function CycleCard({ cycle, user, reload }) {
   const [phone, setPhone] = useState(user.phone);
   const [service, setService] = useState('MTN');
   const [showMembers, setShowMembers] = useState(false);
-  const [selectedRounds, setSelectedRounds] = useState([]);
+  const [selectedRounds, setSelectedRounds] = useState(() => {
+    const contributions = cycle.monthlyContributions || [];
+    const available = contributions.filter((contribution) => contribution.status === 'unpaid');
+    const initial = available.find((contribution) => contribution.round === cycle.currentRound) || available[0];
+    return initial ? [initial.round] : [];
+  });
   const [busy, run] = useAction();
   const { me } = cycle;
   const monthlyContributions = cycle.monthlyContributions || [];
   const drawStarted = cycle.members.some((m) => m.position);
   const open = cycle.status === 'open';
   const active = cycle.status === 'active';
-
-  useEffect(() => {
-    const selectable = new Set(monthlyContributions
-      .filter((contribution) => contribution.status === 'unpaid')
-      .map((contribution) => contribution.round));
-    setSelectedRounds((current) => {
-      const retained = current.filter((round) => selectable.has(round));
-      if (retained.length) return retained;
-      const preferred = monthlyContributions.find((contribution) =>
-        contribution.round === cycle.currentRound && selectable.has(contribution.round));
-      const firstAvailable = monthlyContributions.find((contribution) =>
-        selectable.has(contribution.round));
-      const initial = preferred || firstAvailable;
-      return initial ? [initial.round] : [];
-    });
-  }, [cycle.id, cycle.currentRound, monthlyContributions]);
 
   const post = (path, body) => run(async () => {
     await api(`/cycles/${cycle.id}${path}`, { method: 'POST', body });

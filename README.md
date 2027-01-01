@@ -49,8 +49,8 @@ testing them. The generated EAS project ID must be present in `app.json`.
 5. Approved members join the current cycle before it starts. If it has started, members may still join until the first draw or payment, and payout intervals recalculate from the updated roster; the roster locks afterward. The cycle duration must divide evenly by the payout turns. For example, 3 full names across 12 months means one payout every 4 months and 24,000 FCFA per full name; 60 half names have the same 3 turns, with 1,200 FCFA per half name. Twenty half names share one full-name turn.
 6. Members spin the 3D payout-card carousel to reveal a server-assigned turn and may reshuffle once before locking their position.
 7. Members select one or more unpaid cycle months and see each month’s status and the combined contribution, MeSomb charge, late fine, and total before paying. Multiple selected months are sent as one payment request. A paid or pending month cannot be charged again; the backend also enforces this rule. Monthly contributions are due by the 27th. The MeSomb charge is calculated at 100 FCFA per 1,000 FCFA of contribution; a 100 FCFA daily late fine starts on the 28th and accrues until that month is paid.
-8. Members pay each round by MTN MoMo or Orange Money through MeSomb.
-9. The administrator records or sends each payout after the required contributions arrive.
+8. Members pay each month by MTN MoMo or Orange Money through MeSomb.
+9. After the required contributions arrive, the administrator sends each payout by MeSomb to the member’s registered MTN or Orange number. Cash payouts are not supported.
 10. Approved members can use the live group chat, share photos and files, and record voice messages in the mobile app.
 11. Administrators can export transaction CSV reports for a selected date range.
 12. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.

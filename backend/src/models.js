@@ -64,14 +64,14 @@ const paymentSchema = new Schema({
   lateDays: { type: Number, min: 0, default: 0 },
   lateFee: { type: Number, min: 0, default: 0 },
   phone: String,
-  service: { type: String, enum: ['MTN', 'ORANGE', 'CASH'] },
+  service: { type: String, enum: ['MTN', 'ORANGE'] },
   reference: { type: String, required: true, unique: true },
   gatewayId: String,
   status: { type: String, enum: ['pending', 'success', 'failed'], default: 'pending' },
   note: String,
 }, { timestamps: true });
 
-// The database itself refuses a second live payment for the same member and round.
+// Uniqueness indexes also block a second live payment for any selected month.
 paymentSchema.index(
   { direction: 1, cycle: 1, user: 1, round: 1 },
   { unique: true, partialFilterExpression: { status: { $in: ['pending', 'success'] } } },

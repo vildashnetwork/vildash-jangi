@@ -18,6 +18,14 @@ const monthLabel = (value) => new Date(`${value}-01T00:00:00Z`).toLocaleDateStri
   year: 'numeric',
   timeZone: 'UTC',
 });
+const paymentPeriod = (payment) => {
+  if (payment.direction !== 'in') return `Payout turn ${payment.round}`;
+  if (payment.monthlyBreakdown?.length) {
+    return payment.monthlyBreakdown.map((contribution) => monthLabel(contribution.month)).join(', ');
+  }
+  const rounds = payment.rounds?.length ? payment.rounds : [payment.round];
+  return `Month${rounds.length === 1 ? '' : 's'} ${rounds.join(', ')}`;
+};
 
 const load = async () => {
   const [summary, members, cycles, amounts, payments, funds, fundTransactions] = await Promise.all(
@@ -172,97 +180,137 @@ function Members({ data, reload }) {
 function CycleAdmin({ cycle, reload, adminPlan, user, onUserChange }) {
   const palette = useThemeColors();
   const [busy, send] = useSend(reload);
-  const [method, setMethod] = useState('cash');
   const [service, setService] = useState('MTN');
+  const [showMembers, setShowMembers] = useState(false);
   const base = `/admin/cycles/${cycle.id}`;
   const undrawn = cycle.members.filter((m) => !m.position).length;
   const ordered = [...cycle.members].sort((a, b) => (a.position || 999) - (b.position || 999));
   const schedule = cycle.startMonth
-    ? `${monthLabel(cycle.startMonth)} – ${monthLabel(cycle.endMonth)}`
+    ? `${monthLabel(cycle.startMonth)} to ${monthLabel(cycle.endMonth)}`
     : `Starts ${day(cycle.startDate)}`;
-  const duration = `${cycle.months || '—'} contribution months`;
   const payoutInterval = cycle.payoutIntervalMonths || cycle.estimatedPayoutIntervalMonths;
+  const halfGroupSize = cycle.amounts.FULL / cycle.amounts.HALF;
+  const incompleteHalfCount = cycle.halfMembers % halfGroupSize;
+  const startIssue = cycle.members.length < 2
+    ? 'Add at least two members before starting.'
+    : incompleteHalfCount
+      ? `Add ${halfGroupSize - incompleteHalfCount} more half name${halfGroupSize - incompleteHalfCount === 1 ? '' : 's'} to complete a ${halfGroupSize}-share group.`
+      : !cycle.months
+        ? 'Choose the cycle start and end months.'
+        : `The ${cycle.months}-month range cannot be split evenly across ${cycle.projectedTurns} payout turns. Adjust the range or roster.`;
   return (
     <Card>
-      <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
-        <View style={{ flex: 1, gap: 5 }}>
+      <View style={{ gap: 5 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
           <Heading>{cycle.name}</Heading>
+          <Badge status={cycle.status} />
+        </View>
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7 }}>
           {cycle.isCurrent && <Muted>Current Jangi cycle</Muted>}
           <Muted>Monthly · {schedule}</Muted>
         </View>
-        <Badge status={cycle.status} />
       </View>
-      <View style={{ flexDirection: 'row', gap: 10 }}>
-        <View style={{ flex: 1, padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
-          <Muted>Full name</Muted>
-          <Body>{money(cycle.amounts.FULL)}</Body>
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <View style={{ flex: 1, padding: 11, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
+          <Muted>Contribution term</Muted>
+          <Body style={{ fontWeight: '700' }}>{cycle.months || '—'} months</Body>
         </View>
-        <View style={{ flex: 1, padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
-          <Muted>Half name</Muted>
-          <Body>{money(cycle.amounts.HALF)}</Body>
+        <View style={{ flex: 1, padding: 11, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
+          <Muted>Payout interval</Muted>
+          <Body style={{ fontWeight: '700' }}>{payoutInterval ? `Every ${payoutInterval} months` : 'Needs adjustment'}</Body>
         </View>
       </View>
-      <View style={{ gap: 4, paddingTop: 4 }}>
-        <Heading>Members · {cycle.members.length}</Heading>
-        <Muted>
-          {cycle.fullMembers} full · {cycle.halfMembers} half · {duration} · {cycle.projectedTurns} payout turns
-          {payoutInterval ? ` · payout every ${payoutInterval} months` : ' · adjust months or roster for an even payout interval'}
-        </Muted>
-        <View style={{ height: 1, backgroundColor: palette.line, marginVertical: 5 }} />
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+        {[
+          ['Full name · monthly', cycle.amounts.FULL],
+          ['Half name · monthly', cycle.amounts.HALF],
+        ].map(([label, amount]) => (
+          <View key={label} style={{ flex: 1, minWidth: 130, padding: 11, borderRadius: 12, backgroundColor: palette.accentWash, gap: 3 }}>
+            <Muted>{label}</Muted>
+            <Body style={{ fontWeight: '800' }}>{money(amount)}</Body>
+          </View>
+        ))}
       </View>
-      {ordered.map((m) => (
-        <View key={m.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 7 }}>
-          <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: palette.accentWash, alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ color: palette.success, fontWeight: '800' }}>{m.name.slice(0, 1).toUpperCase()}</Text>
+      <Muted>
+        {cycle.members.length} members · {cycle.fullMembers} full · {cycle.halfMembers} half · {cycle.projectedTurns} payout turns
+      </Muted>
+
+      {cycle.status === 'active' && undrawn === 0 && (
+        <View style={{ gap: 8, paddingTop: 2 }}>
+          <Muted>All payouts are sent by MeSomb to the member’s registered number.</Muted>
+          <Choice options={[['MTN', 'MTN MoMo'], ['ORANGE', 'Orange Money']]} value={service} onChange={setService} />
+        </View>
+      )}
+
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: showMembers }}
+        onPress={() => setShowMembers((expanded) => !expanded)}
+        style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', minHeight: 48, borderTopWidth: 1, borderColor: palette.line, paddingTop: 8 }}
+      >
+        <View style={{ flex: 1, gap: 3 }}>
+          <Body style={{ fontWeight: '800' }}>{showMembers ? 'Hide member roster' : 'View member roster'}</Body>
+          <Muted>{cycle.members.length} members · contribution progress and payout status</Muted>
+        </View>
+        <Ionicons name={showMembers ? 'chevron-up' : 'chevron-down'} size={20} color={palette.accent} />
+      </Pressable>
+
+      {showMembers && ordered.map((m) => (
+        <View key={m.id} style={{ padding: 11, borderRadius: 14, backgroundColor: palette.background, gap: 8 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 9 }}>
+            <View style={{ width: 36, height: 36, borderRadius: 18, backgroundColor: palette.accentWash, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: palette.success, fontWeight: '800' }}>{m.name.slice(0, 1).toUpperCase()}</Text>
+            </View>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Body style={{ fontWeight: '700' }}>{m.name}</Body>
+              <Muted>{planName(m.plan)}{m.position ? ` · Turn ${m.position}` : ' · Not drawn'}</Muted>
+            </View>
+            {m.payoutStatus && <Badge status={m.payoutStatus} />}
           </View>
-          <View style={{ flex: 1, gap: 3 }}>
-            <Body>{m.position ? `${m.position}. ` : ''}{m.name}</Body>
-            <Muted>
-              {planName(m.plan)}{cycle.months ? ` · paid ${m.paidRounds}/${cycle.months} months` : ''}
-              {m.payoutAfterMonth ? ` · payout after month ${m.payoutAfterMonth} (${day(m.payoutDate)})` : ''}
-              {m.payoutStatus ? ` · payout ${m.payoutStatus}` : ''}
-            </Muted>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between', gap: 6 }}>
+            <Muted>Paid {m.paidRounds}/{cycle.months || 0} months</Muted>
+            {m.payoutAfterMonth && <Muted>Payout after month {m.payoutAfterMonth} · {day(m.payoutDate)}</Muted>}
+            {!m.payoutStatus && !m.payoutReady && m.payoutAfterMonth && (
+              <Muted>Waiting for contributions through month {m.payoutAfterMonth}</Muted>
+            )}
           </View>
-          {cycle.status === 'active' && undrawn === 0 && !m.payoutStatus && !m.payoutReady && m.payoutAfterMonth && (
-            <Muted>Contributions through month {m.payoutAfterMonth} are needed first.</Muted>
-          )}
           {cycle.status === 'active' && undrawn === 0 && !m.payoutStatus && m.payoutReady && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={`Pay ${m.name} ${money(m.payout)}`}
               disabled={busy}
               onPress={() => confirm(
-                method === 'cash' ? 'Record cash payout' : `Send money by ${service}`,
-                `${money(m.payout)} to ${m.name}`,
-                () => send(`${base}/payout`, 'POST', { userId: m.id, method, service }),
+                'Send payout through MeSomb',
+                `${money(m.payout)} to ${m.name} using ${service}. The payout will be sent to the member’s registered mobile number.`,
+                () => send(`${base}/payout`, 'POST', { userId: m.id, service }),
               )}
-              style={{ flexDirection: 'row', alignItems: 'center', gap: 6, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 9, backgroundColor: palette.accentWash, opacity: busy ? 0.5 : 1 }}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 7, minHeight: 42, borderRadius: 10, backgroundColor: palette.accentWash, opacity: busy ? 0.5 : 1 }}
             >
-              <Ionicons name="cash-outline" size={19} color={palette.success} />
-              <Text style={{ color: palette.success, fontWeight: '700', fontSize: 12 }}>{money(m.payout)}</Text>
+              <Ionicons name="phone-portrait-outline" size={19} color={palette.success} />
+              <Text style={{ color: palette.success, fontWeight: '700' }}>MeSomb · {money(m.payout)}</Text>
             </Pressable>
           )}
         </View>
       ))}
       {cycle.status === 'open' && (
         <>
-          <Button title="Start cycle" busy={busy} onPress={() => confirm('Start cycle', 'Members can still join until the first draw. After the first draw, the roster locks.',
-            () => send(`${base}/start`, 'POST', { adminPlan }, (result) => {
-              onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
-            }))} />
+          {cycle.rosterReady
+            ? <Button title="Start cycle" busy={busy} onPress={() => confirm('Start cycle', 'Members can still join until the first draw. After the first draw, the roster locks.',
+              () => send(`${base}/start`, 'POST', { adminPlan }, (result) => {
+                onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
+              }))} />
+            : (
+              <View style={{ padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
+                <Body style={{ fontWeight: '800', color: palette.warning }}>Cycle not ready to start</Body>
+                <Muted>{startIssue}</Muted>
+              </View>
+            )}
           <Button danger outline title="Delete" busy={busy} onPress={() => confirm('Delete cycle', cycle.name,
             () => send(base, 'DELETE'))} />
         </>
       )}
       {cycle.status === 'active' && undrawn > 0 && (
         <Button outline title={`Draw for the ${undrawn} remaining`} busy={busy} onPress={() => send(`${base}/draw-rest`, 'POST')} />
-      )}
-      {cycle.status === 'active' && undrawn === 0 && (
-        <>
-          <Muted>How payouts are made</Muted>
-          <Choice options={[['cash', 'Cash / manual'], ['mesomb', 'Send with MeSomb']]} value={method} onChange={setMethod} />
-          {method === 'mesomb' && <Choice options={[['MTN', 'MTN'], ['ORANGE', 'Orange']]} value={service} onChange={setService} />}
-        </>
       )}
     </Card>
   );
@@ -273,7 +321,11 @@ function Cycles({ data, reload, user, onUserChange }) {
   const [busy, send] = useSend(reload);
   const [name, setName] = useState('');
   const [adminPlan, setAdminPlan] = useState(user?.plan || 'FULL');
-  const [filter, setFilter] = useState('all');
+  const activeCycleExists = data.cycles.some((cycle) => cycle.status === 'active');
+  const [filter, setFilter] = useState(() =>
+    data.cycles.some((cycle) => cycle.status === 'active') ? 'active' : 'all');
+  const [createExpanded, setCreateExpanded] = useState(() =>
+    !activeCycleExists && !data.cycles.some((cycle) => cycle.status === 'open'));
   const [startMonth, setStartMonth] = useState(() => {
     const now = new Date();
     return monthValue(now);
@@ -292,65 +344,78 @@ function Cycles({ data, reload, user, onUserChange }) {
   const cycles = data.cycles.filter((cycle) => filter === 'all' || cycle.status === filter);
   return (
     <>
-      <SectionIntro title="Cycles" description="Create schedules and keep track of each Jangi round." icon="sync-outline" />
+      <SectionIntro title="Cycles" description="Manage the schedule, member contributions, and payouts." icon="sync-outline" />
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
         <Stat label="Open" value={counts.open} />
         <Stat label="Active" value={counts.active} />
         <Stat label="Completed" value={counts.completed} />
       </View>
       <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityState={{ expanded: createExpanded, disabled: activeCycleExists }}
+          disabled={activeCycleExists}
+          onPress={() => setCreateExpanded((expanded) => !expanded)}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 12, opacity: activeCycleExists ? 0.7 : 1 }}
+        >
           <View style={{ width: 42, height: 42, borderRadius: 14, alignItems: 'center', justifyContent: 'center', backgroundColor: palette.accentWash }}>
-            <Ionicons name="add-circle-outline" size={23} color={palette.success} />
+            <Ionicons name={activeCycleExists ? 'lock-closed-outline' : 'add-circle-outline'} size={23} color={palette.success} />
           </View>
           <View style={{ flex: 1, gap: 3 }}>
             <Heading>Create a cycle</Heading>
-            <Muted>Set the schedule and member contribution amounts.</Muted>
+            <Muted>{activeCycleExists ? 'Finish the active cycle before opening another.' : 'Choose the contribution period and your name.'}</Muted>
           </View>
-        </View>
-        <Field label="Cycle name" value={name} onChangeText={setName} placeholder="e.g. January Jangi" />
-        <View style={{ gap: 7 }}>
-          <Muted>Your name in this Jangi · you will be added as a member</Muted>
-          <Choice
-            options={[
-              ['FULL', `Full name · ${money(data.amounts.FULL)}`],
-              ['HALF', `Half name · ${money(data.amounts.HALF)}`],
-            ]}
-            value={adminPlan}
-            onChange={setAdminPlan}
-          />
-        </View>
-        <MonthPickerField
-          label="Start month"
-          value={startMonth}
-          onChange={(month) => {
-            setStartMonth(month);
-            if (month > endMonth) setEndMonth(month);
-          }}
-        />
-        <MonthPickerField
-          label="End month"
-          value={endMonth}
-          onChange={(month) => {
-            setEndMonth(month);
-            if (month < startMonth) setStartMonth(month);
-          }}
-        />
-        <View style={{ padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
-          <Heading>Monthly contributions and payout turns</Heading>
-          <Muted>The selected range sets how many monthly contributions each member pays. Payout turns are spaced evenly across those months. For example, 3 full-name turns across 12 months means one payout every 4 months.</Muted>
-        </View>
-        <Button
-          title="Create current cycle"
-          busy={busy}
-          onPress={() => send('/admin/cycles', 'POST', { name, startMonth, endMonth, adminPlan }, (result) => {
-            setName('');
-            onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
-          })}
-        />
+          <Ionicons name={createExpanded ? 'chevron-up' : 'chevron-down'} size={19} color={palette.muted} />
+        </Pressable>
+        {createExpanded && (
+          <View style={{ gap: 14, paddingTop: 4 }}>
+            <Field label="Cycle name" value={name} onChangeText={setName} placeholder="e.g. January Jangi" />
+            <View style={{ gap: 7 }}>
+              <Muted>Your name in this Jangi · you will be added as a member</Muted>
+              <Choice
+                options={[
+                  ['FULL', `Full name · ${money(data.amounts.FULL)}`],
+                  ['HALF', `Half name · ${money(data.amounts.HALF)}`],
+                ]}
+                value={adminPlan}
+                onChange={setAdminPlan}
+              />
+            </View>
+            <MonthPickerField
+              label="Start month"
+              value={startMonth}
+              onChange={(month) => {
+                setStartMonth(month);
+                if (month > endMonth) setEndMonth(month);
+              }}
+            />
+            <MonthPickerField
+              label="End month"
+              value={endMonth}
+              onChange={(month) => {
+                setEndMonth(month);
+                if (month < startMonth) setStartMonth(month);
+              }}
+            />
+            <View style={{ padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
+              <Heading>Contribution and payout schedule</Heading>
+              <Muted>The selected range sets the number of monthly contributions. Payout turns are spread evenly across it; 3 turns in 12 months means a payout every 4 months.</Muted>
+            </View>
+            <Button
+              title="Create current cycle"
+              busy={busy}
+              onPress={() => send('/admin/cycles', 'POST', { name, startMonth, endMonth, adminPlan }, (result) => {
+                setName('');
+                setCreateExpanded(false);
+                setFilter('all');
+                onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
+              })}
+            />
+          </View>
+        )}
       </Card>
       <View style={{ gap: 10 }}>
-        <Heading>Cycle history</Heading>
+        <Heading>Manage cycles</Heading>
         <Choice
           options={[
             ['all', `All (${data.cycles.length})`],
@@ -431,11 +496,14 @@ function Payments({ data, reload }) {
             <Badge status={payment.status} />
           </View>
           <Text style={{ color: palette.ink, fontSize: 22, fontWeight: '800' }}>{money(payment.amount)}</Text>
-          <Muted>
-            {payment.cycle?.name || 'Jangi cycle'} · {payment.direction === 'in'
-              ? `Month${(payment.rounds?.length || 1) === 1 ? '' : 's'} ${(payment.rounds || [payment.round]).join(', ')}`
-              : `Payout turn ${payment.round}`} · {payment.service}
-          </Muted>
+          <Muted>{payment.cycle?.name || 'Jangi cycle'} · {paymentPeriod(payment)} · {payment.service}</Muted>
+          {payment.direction === 'in' && (
+            <View style={{ gap: 3 }}>
+              {payment.contributionAmount != null && <Muted>Jangi contributions: {money(payment.contributionAmount)}</Muted>}
+              <Muted>MeSomb charges: {money(payment.serviceFee || 0)}</Muted>
+              <Muted>Late fines: {money(payment.lateFee || 0)}</Muted>
+            </View>
+          )}
           <Muted>{day(payment.createdAt)} · Ref: {payment.reference}</Muted>
           {!!payment.note && <Muted>{payment.note}</Muted>}
           {payment.status === 'pending' && (
@@ -476,11 +544,11 @@ function Settings({ data, reload }) {
         <Field label="Half name (FCFA)" value={half} onChangeText={setHalf} keyboardType="number-pad" />
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={{ flex: 1, backgroundColor: palette.background, borderRadius: 12, padding: 12, gap: 4 }}>
-            <Muted>Full name per round</Muted>
+            <Muted>Full name per month</Muted>
             <Body>{money(Number(full))}</Body>
           </View>
           <View style={{ flex: 1, backgroundColor: palette.background, borderRadius: 12, padding: 12, gap: 4 }}>
-            <Muted>Half name per round</Muted>
+            <Muted>Half name per month</Muted>
             <Body>{money(Number(half))}</Body>
           </View>
         </View>

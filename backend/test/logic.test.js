@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   assertCycleJoinable, assertWithdrawable, contributionQuote, contributionRounds, countMonthsInclusive, countTurns, currentCycleRound, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, lateDaysPastDue, normalizePhone, openTurns, paidContributionCount, paidContributionRounds, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateContributionRounds, validateCycleStart,
 } from '../src/logic.js';
+import { payOut } from '../src/payments.js';
 import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
 
 const amounts = DEFAULT_AMOUNTS;
@@ -141,6 +142,12 @@ test('phone numbers and payment replies', () => {
   assert.equal(paymentOutcome('SUCCESS'), 'success');
   assert.equal(paymentOutcome('FAILED'), 'failed');
   assert.equal(paymentOutcome(undefined), 'pending');
+});
+
+test('Jangi payouts reject cash and require a MeSomb network', async () => {
+  const cycle = { status: 'active' };
+  await assert.rejects(() => payOut(null, { cycle, service: 'CASH' }), /cash is not supported/);
+  await assert.rejects(() => payOut(null, { cycle, service: undefined }), /cash is not supported/);
 });
 
 test('report date filters include both complete UTC days and reject invalid ranges', () => {

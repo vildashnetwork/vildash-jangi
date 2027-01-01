@@ -93,7 +93,8 @@ async function cycleView(cycle, viewer, currentCycleId) {
   const actualTurns = fullMembers + halfMembers / halfGroupSize;
   const halfRosterComplete = halfMembers % halfGroupSize === 0;
   const hasDuration = Number.isInteger(cycle.months) && cycle.months > 0;
-  const rosterReady = hasDuration
+  const rosterReady = cycle.members.length >= 2
+    && hasDuration
     && halfRosterComplete
     && actualTurns > 0
     && cycle.months % actualTurns === 0;
@@ -541,9 +542,8 @@ export function createRouter(gateway) {
   a.post('/cycles/:id/payout', async (req, res) => {
     const cycle = await findCycle(req.params.id);
     await assertCurrentCycle(cycle);
-    const method = oneOf(req.body.method, ['mesomb', 'cash'], 'method');
-    const service = method === 'mesomb' ? oneOf(req.body.service, ['MTN', 'ORANGE'], 'network') : undefined;
-    res.json(await payOut(gateway, { cycle, userId: req.body.userId, method, service, note: req.body.note }));
+    const service = oneOf(req.body.service, ['MTN', 'ORANGE'], 'network');
+    res.json(await payOut(gateway, { cycle, userId: req.body.userId, service, note: req.body.note }));
   });
 
   a.get('/payments', async (_req, res) => {

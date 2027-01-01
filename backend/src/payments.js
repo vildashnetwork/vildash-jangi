@@ -114,9 +114,12 @@ export async function payContribution(gateway, { cycle, user, phone, service, ro
   return send(gateway, payment);
 }
 
-/** Admin pays a member their pot, only after everyone has paid that round. */
-export async function payOut(gateway, { cycle, userId, method, service, note }) {
+/** Send a member's payout by MeSomb after the required contributions arrive. */
+export async function payOut(gateway, { cycle, userId, service, note }) {
   if (cycle.status !== 'active') throw new AppError(409, 'This cycle is not active');
+  if (!['MTN', 'ORANGE'].includes(service)) {
+    throw new AppError(400, 'Choose MTN or Orange for a MeSomb payout; cash is not supported.');
+  }
   if (cycle.members.some((m) => !m.position)) throw new AppError(409, 'Every member needs a position first');
   const { turns, payoutIntervalMonths } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
   if (turns !== cycle.turns) throw new AppError(409, 'The payout roster changed; confirm the cycle before issuing payouts.');
@@ -154,13 +157,9 @@ export async function payOut(gateway, { cycle, userId, method, service, note }) 
     round,
     amount: payoutAmount(member.plan, cycle.amounts, cycle.months),
     phone: user.phone,
-    service: method === 'cash' ? 'CASH' : service,
+    service,
     note,
   });
-  if (method === 'cash') {
-    await settle(payment, { status: 'success' });
-    return Payment.findById(payment._id);
-  }
   return send(gateway, payment);
 }
 
@@ -168,7 +167,7 @@ export async function payOut(gateway, { cycle, userId, method, service, note }) 
 export function watchPending(gateway) {
   setInterval(async () => {
     try {
-      const pending = await Payment.find({ status: 'pending', service: { $ne: 'CASH' } }).limit(50);
+      const pending = await Payment.find({ status: 'pending' }).limit(50);
       for (const payment of pending) {
         await refresh(gateway, payment).catch((e) => console.error(e.message));
       }
