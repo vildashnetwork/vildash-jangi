@@ -9,6 +9,7 @@ import {
 } from 'react-native';
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { api, loadToken, saveToken, setSignOutHandler } from './src/api';
+import { ChatCallProvider } from './src/chat-call-manager';
 import AdminScreen from './src/screens/AdminScreen';
 import AuthScreen from './src/screens/AuthScreen';
 import ChatScreen from './src/screens/ChatScreen';
@@ -137,7 +138,8 @@ function MainTabs({ user, setUser, signOut, pushToken, themeMode, toggleTheme })
   const [notificationsVisible, setNotificationsVisible] = useState(false);
 
   return (
-    <>
+    <ChatCallProvider user={user}>
+      <>
       <NavigationContainer>
         <Tabs.Navigator
           initialRouteName={user.role === 'admin' ? 'Dashboard' : 'Jangi'}
@@ -202,7 +204,8 @@ function MainTabs({ user, setUser, signOut, pushToken, themeMode, toggleTheme })
         </Tabs.Navigator>
       </NavigationContainer>
       <NotificationsPanel visible={notificationsVisible} onClose={() => setNotificationsVisible(false)} />
-    </>
+      </>
+    </ChatCallProvider>
   );
 }
 

@@ -12,11 +12,11 @@ import { VideoView, useVideoPlayer } from 'expo-video';
 import { io } from 'socket.io-client';
 import { BASE_URL, api, getToken } from '../api';
 import { useThemeColors } from '../theme';
+import { useChatCallManager } from '../chat-call-manager';
 import {
   getWebPushSubscriptionEndpoint, registerPushNotifications, registerWebPushNotifications,
   unsubscribeWebPushNotifications,
 } from '../notifications';
-import ChatVideoCallRoom from '../components/ChatVideoCallRoom';
 
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const PRESETS = [
@@ -40,6 +40,70 @@ const dateLabel = (value) => {
 };
 const timeLabel = (value) => new Date(value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
+function formatLastSeen(value, now = Date.now()) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return 'Last seen time unavailable';
+  const elapsedSeconds = Math.max(0, Math.floor((now - date.getTime()) / 1000));
+  if (elapsedSeconds < 60) return 'Last seen just now';
+  if (elapsedSeconds < 3600) return `Last seen ${Math.floor(elapsedSeconds / 60)}m ago`;
+  if (elapsedSeconds < 86400) return `Last seen ${Math.floor(elapsedSeconds / 3600)}h ago`;
+  return `Last seen ${date.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}`;
+}
+
+function formatFCFAAmount(value) {
+  return `${(Number(value) || 0).toLocaleString()} FCFA`;
+}
+
+function buildJangiSummaryText(summary) {
+  const lines = [`Jangi history · ${summary.cycle?.name || 'Current selected cycle'}`, `Member: ${summary.member?.name || 'Jangi member'}`];
+  if (!summary.cycle) {
+    lines.push('No Jangi cycle is currently selected.');
+  } else if (!summary.isParticipant) {
+    lines.push('This member is not participating in the selected cycle.');
+  } else {
+    lines.push(`Cycle status: ${summary.cycle.status}`);
+    lines.push(`Draw position: ${summary.draw?.position
+      ? `#${summary.draw.position} · ${summary.draw.finalized ? 'finalized' : 'pending'}`
+      : 'Not drawn yet'}`);
+    if (Array.isArray(summary.contributions)) {
+      lines.push('Contributions:');
+      if (!summary.contributions.length) lines.push('No contribution records.');
+      summary.contributions.forEach((item) => {
+        const monthDate = new Date(item.month);
+        const month = Number.isNaN(monthDate.getTime())
+          ? String(item.month)
+          : monthDate.toLocaleDateString([], { month: 'short', year: 'numeric' });
+        const paymentDate = item.paymentDate
+          ? ` · paid ${new Date(item.paymentDate).toLocaleDateString()}`
+          : '';
+        lines.push(`${month}: ${formatFCFAAmount(item.amountPaid)} / ${formatFCFAAmount(item.expectedAmount)} · fee ${formatFCFAAmount(item.lateFeePaid)} / ${formatFCFAAmount(item.lateFeeAmount)} · ${item.status}${paymentDate}`);
+      });
+    }
+    if (Array.isArray(summary.payouts)) {
+      lines.push('Payouts:');
+      if (!summary.payouts.length) lines.push('No payout records.');
+      summary.payouts.forEach((item) => {
+        const payoutDate = item.disbursedAt || item.scheduledDate || item.recipientConfirmedAt;
+        const dateLabel = payoutDate ? ` · ${new Date(payoutDate).toLocaleDateString()}` : '';
+        lines.push(`#${item.position} · ${formatFCFAAmount(item.amount)} · ${item.status}${dateLabel}`);
+      });
+    }
+  }
+  if (summary.savings) lines.push(`Current savings balance: ${formatFCFAAmount(summary.savings.balance)}`);
+  return lines.join('\n');
+}
+
+function ChatMemberAvatar({ member, size = 36, palette, online }) {
+  return (
+    <View style={[styles.avatarWrap, { width: size, height: size, borderRadius: size / 2, backgroundColor: palette.accentWash }]}>
+      {member.picture
+        ? <Image source={{ uri: member.picture }} style={{ width: size, height: size, borderRadius: size / 2 }} />
+        : <Text style={{ color: palette.accent, fontWeight: '800' }}>{member.name?.trim()?.[0]?.toUpperCase() || 'J'}</Text>}
+      {online !== undefined && <View style={[styles.avatarStatus, { backgroundColor: online ? palette.success : palette.muted, borderColor: palette.surface }]} />}
+    </View>
+  );
+}
+
 function VideoMedia({ url, style }) {
   const player = useVideoPlayer(url);
   return <VideoView player={player} style={style} nativeControls contentFit="contain" />;
@@ -60,7 +124,10 @@ function LinkPreview({ url, palette, onOpen }) {
   let host = url;
   try { host = new URL(url).hostname; } catch {}
   return (
-    <Pressable onPress={onOpen} style={[styles.link, { borderColor: palette.line, backgroundColor: palette.surface }]}>
+    <Pressable onPress={(event) => {
+      event.stopPropagation?.();
+      onOpen();
+    }} style={[styles.link, { borderColor: palette.line, backgroundColor: palette.surface }]}>
       {preview?.image ? <Image source={{ uri: preview.image }} style={styles.linkImage} resizeMode="cover" /> : null}
       <View style={{ padding: 9, gap: 3 }}>
         <Text style={{ color: palette.accent, fontSize: 11, fontWeight: '700' }}>{preview?.siteName || host}</Text>
@@ -73,6 +140,7 @@ function LinkPreview({ url, palette, onOpen }) {
 
 export default function ChatScreen({ user }) {
   const palette = useThemeColors();
+  const { activeCall, callLoading, callError, clearCallError, openCall } = useChatCallManager();
   const isFocused = useIsFocused();
   const headerHeight = useHeaderHeight();
   const listRef = useRef(null);
@@ -80,11 +148,24 @@ export default function ChatScreen({ user }) {
   const focused = useRef(isFocused);
   const nearBottom = useRef(true);
   const currentUserId = uid(user?.id || user?._id);
+  const composerTextRef = useRef('');
+  const composerSelectionRef = useRef({ start: 0, end: 0 });
+  const typingTimerRef = useRef(null);
+  const typingSentRef = useRef(false);
+  const lastMessagePressRef = useRef(new Map());
+  const summaryRequestRef = useRef(0);
+  const highlightTimerRef = useRef(null);
+  const loadingOlderRef = useRef(false);
+  const pendingJumpIndexRef = useRef(null);
+  const pendingJumpRetryRef = useRef(false);
+  const pollSelectionBaseRef = useRef({});
   const [messages, setMessages] = useState([]);
   const [members, setMembers] = useState([]);
   const [onlineMembers, setOnlineMembers] = useState([]);
+  const [lastSeenRefresh, setLastSeenRefresh] = useState(0);
   const [typingMembers, setTypingMembers] = useState([]);
   const [text, setText] = useState('');
+  const [composerSelection, setComposerSelection] = useState({ start: 0, end: 0 });
   const [mentionSearch, setMentionSearch] = useState(null);
   const [connection, setConnection] = useState('connecting');
   const [loading, setLoading] = useState(true);
@@ -116,14 +197,14 @@ export default function ChatScreen({ user }) {
   const [viewerZoomed, setViewerZoomed] = useState(false);
   const [readersMessage, setReadersMessage] = useState(null);
   const [memberSummary, setMemberSummary] = useState(null);
+  const [summaryMember, setSummaryMember] = useState(null);
+  const [summaryError, setSummaryError] = useState('');
   const [summaryLoading, setSummaryLoading] = useState(false);
-  const [activeCall, setActiveCall] = useState(null);
-  const [callRoom, setCallRoom] = useState(null);
-  const [callLoading, setCallLoading] = useState(false);
   const [pollVisible, setPollVisible] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
   const [multipleVotes, setMultipleVotes] = useState(false);
+  const [pollSelections, setPollSelections] = useState({});
   const [highlightedId, setHighlightedId] = useState(null);
   const isAdmin = user?.role === 'admin';
   const presetColor = PRESETS.find((item) => item.id === appearance.preset)?.color || PRESETS[0].color;
@@ -136,6 +217,34 @@ export default function ChatScreen({ user }) {
       socket.current.emit('chat:activity', { active: isFocused && AppState.currentState === 'active' });
     }
   }, [isFocused]);
+
+  useEffect(() => {
+    const timer = setInterval(() => setLastSeenRefresh(Date.now()), 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => () => {
+    clearTimeout(typingTimerRef.current);
+    clearTimeout(highlightTimerRef.current);
+  }, []);
+
+  useEffect(() => {
+    setPollSelections((current) => {
+      let changed = false;
+      const next = { ...current };
+      Object.keys(current).forEach((messageId) => {
+        const message = messages.find((item) => item._id === messageId && item.poll);
+        const baseVotes = pollSelectionBaseRef.current[messageId];
+        const serverVotes = JSON.stringify(message?.poll?.votes?.[currentUserId] || []);
+        if (!message || message.poll.closedAt || serverVotes !== baseVotes) {
+          delete next[messageId];
+          delete pollSelectionBaseRef.current[messageId];
+          changed = true;
+        }
+      });
+      return changed ? next : current;
+    });
+  }, [messages, currentUserId]);
 
   const loadHistory = async (before) => {
     const query = before ? `?before=${encodeURIComponent(before)}` : '';
@@ -212,22 +321,14 @@ export default function ChatScreen({ user }) {
         : item));
     });
     s.on('chat:appearance:update', (saved) => { if (active) setAppearance(saved); });
-    s.on('chat:call:state', (call) => {
-      if (!active) return;
-      setActiveCall(call || null);
-      setCallRoom((current) => {
-        if (!call) {
-          if (current) s.emit('chat:call:activity', { active: false });
-          return null;
-        }
-        return current?.call?.roomName === call.roomName ? { ...current, call } : current;
-      });
-    });
     const appStateSubscription = AppState.addEventListener('change', (state) => {
       if (s.connected) s.emit('chat:activity', { active: focused.current && state === 'active' });
     });
     return () => {
       active = false;
+      clearTimeout(typingTimerRef.current);
+      if (typingSentRef.current) s.emit('chat:typing', { typing: false });
+      typingSentRef.current = false;
       appStateSubscription.remove();
       s.disconnect();
       socket.current = null;
@@ -242,52 +343,6 @@ export default function ChatScreen({ user }) {
       else resolve(result);
     });
   });
-
-  const joinOrStartCall = async () => {
-    if (callLoading) return;
-    setCallLoading(true);
-    setError('');
-    let joinedCall = null;
-    try {
-      const event = activeCall ? 'chat:call:join' : 'chat:call:start';
-      const result = await runAction(event, activeCall ? { roomName: activeCall.roomName } : {});
-      joinedCall = result.call;
-      const credentials = await api('/chat/calls/token', {
-        method: 'POST',
-        body: { roomName: joinedCall.roomName },
-      });
-      setActiveCall(joinedCall);
-      setCallRoom({ ...credentials, call: joinedCall });
-      socket.current?.emit('chat:call:activity', { active: true });
-    } catch (callError) {
-      if (joinedCall) {
-        await runAction('chat:call:leave', { roomName: joinedCall.roomName }).catch(() => {});
-      }
-      setError(callError.message || 'Unable to join the group call.');
-    } finally {
-      setCallLoading(false);
-    }
-  };
-
-  const leaveCall = async () => {
-    if (!callRoom) return;
-    try { await runAction('chat:call:leave', { roomName: callRoom.call.roomName }); }
-    catch (callError) { setError(callError.message); }
-    finally {
-      socket.current?.emit('chat:call:activity', { active: false });
-      setCallRoom(null);
-    }
-  };
-
-  const endCall = async () => {
-    if (!callRoom) return;
-    try { await runAction('chat:call:end', { roomName: callRoom.call.roomName }); }
-    catch (callError) { setError(callError.message); }
-    finally {
-      socket.current?.emit('chat:call:activity', { active: false });
-      setCallRoom(null);
-    }
-  };
 
   const openChatSettings = async () => {
     setShowChatSettings(true);
@@ -342,20 +397,64 @@ export default function ChatScreen({ user }) {
 
   const loadMemberSummary = async (member) => {
     setShowMembers(false);
+    setSummaryMember(null);
     setSummaryLoading(true);
+    setSummaryError('');
     setMemberSummary({ member, loading: true });
+    const requestId = summaryRequestRef.current + 1;
+    summaryRequestRef.current = requestId;
     try {
       const summary = await api(`/chat/members/${encodeURIComponent(uid(member.id))}/jangi-summary`);
-      setMemberSummary(summary);
+      if (summaryRequestRef.current === requestId) setMemberSummary(summary);
     } catch (summaryError) {
-      setMemberSummary({ member, error: summaryError.message });
-    } finally { setSummaryLoading(false); }
+      if (summaryRequestRef.current === requestId) setMemberSummary({ member, error: summaryError.message });
+    } finally {
+      if (summaryRequestRef.current === requestId) setSummaryLoading(false);
+    }
   };
 
-  const selectMention = (member) => {
+  const selectMention = async (member) => {
     if (!mentionSearch) return;
-    setText(`${text.slice(0, mentionSearch.start)}@${member.name} `);
+    const mentionText = `@${member.name} `;
+    const nextText = `${text.slice(0, mentionSearch.start)}${mentionText}${text.slice(mentionSearch.end)}`;
+    const selectionStart = mentionSearch.start + mentionText.length;
+    composerTextRef.current = nextText;
+    composerSelectionRef.current = { start: selectionStart, end: selectionStart };
+    setComposerSelection({ start: selectionStart, end: selectionStart });
+    setText(nextText);
     setMentionSearch(null);
+    setSummaryMember(member);
+    setMemberSummary(null);
+    setSummaryLoading(true);
+    setSummaryError('');
+    const requestId = summaryRequestRef.current + 1;
+    summaryRequestRef.current = requestId;
+    try {
+      const summary = await api(`/chat/members/${encodeURIComponent(uid(member.id))}/jangi-summary`);
+      if (summaryRequestRef.current === requestId) setMemberSummary(summary);
+    } catch (summaryLoadError) {
+      if (summaryRequestRef.current === requestId) setSummaryError(summaryLoadError.message || 'Unable to load this member’s Jangi summary.');
+    } finally {
+      if (summaryRequestRef.current === requestId) setSummaryLoading(false);
+    }
+  };
+
+  const addSummaryToDraft = () => {
+    if (!memberSummary) return;
+    const summaryText = buildJangiSummaryText(memberSummary);
+    const nextText = text.trim() ? `${text.trim()}\n\n${summaryText}` : summaryText;
+    if (nextText.length > 2000) {
+      setError('This Jangi summary is too long to add to one chat message.');
+      return;
+    }
+    const selectionStart = nextText.length;
+    composerTextRef.current = nextText;
+    composerSelectionRef.current = { start: selectionStart, end: selectionStart };
+    setComposerSelection({ start: selectionStart, end: selectionStart });
+    setText(nextText);
+    setSummaryMember(null);
+    setMemberSummary(null);
+    setSummaryError('');
   };
 
   const sendMessage = async () => {
@@ -365,8 +464,17 @@ export default function ChatScreen({ user }) {
     setError('');
     try {
       await runAction('chat:message', { text: value, ...(replyingTo ? { replyToId: replyingTo._id } : {}) });
+      composerTextRef.current = '';
+      composerSelectionRef.current = { start: 0, end: 0 };
+      setComposerSelection({ start: 0, end: 0 });
       setText('');
       setMentionSearch(null);
+      summaryRequestRef.current += 1;
+      setSummaryMember(null);
+      setMemberSummary(null);
+      setSummaryError('');
+      setSummaryLoading(false);
+      stopTyping();
       setReplyingTo(null);
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 40);
     } catch (sendError) { setError(sendError.message); }
@@ -460,15 +568,25 @@ export default function ChatScreen({ user }) {
         )));
       }
       await runAction('chat:message', { text: text.trim(), media, ...(replyingTo ? { replyToId: replyingTo._id } : {}) });
+      composerTextRef.current = '';
+      composerSelectionRef.current = { start: 0, end: 0 };
+      setComposerSelection({ start: 0, end: 0 });
       setText('');
       setMentionSearch(null);
+      summaryRequestRef.current += 1;
+      setSummaryMember(null);
+      setMemberSummary(null);
+      setSummaryError('');
+      setSummaryLoading(false);
+      stopTyping();
       setReplyingTo(null);
     } catch (uploadError) { setError(uploadError.message); }
     finally { setUploading(false); setUploadProgress(0); }
   };
 
   const loadEarlier = async () => {
-    if (!hasMore || !cursor || loadingOlder) return;
+    if (!hasMore || !cursor || loadingOlder || loadingOlderRef.current) return;
+    loadingOlderRef.current = true;
     setLoadingOlder(true);
     try {
       const page = await loadHistory(cursor);
@@ -476,7 +594,115 @@ export default function ChatScreen({ user }) {
       setHasMore(Boolean(page.hasMore));
       setCursor(page.nextCursor || null);
     } catch (loadError) { setError(loadError.message); }
-    finally { setLoadingOlder(false); }
+    finally { loadingOlderRef.current = false; setLoadingOlder(false); }
+  };
+
+  const jumpToMessage = async (messageId) => {
+    if (!messageId) return;
+    let combinedMessages = messages;
+    let targetIndex = combinedMessages.findIndex((message) => message._id === messageId);
+    if (targetIndex < 0 && loadingOlderRef.current) {
+      setError('Wait for earlier messages to finish loading, then try again.');
+      return;
+    }
+
+    if (targetIndex < 0) {
+      let nextCursor = cursor;
+      let canLoadMore = hasMore;
+      if (nextCursor && canLoadMore) {
+        loadingOlderRef.current = true;
+        setLoadingOlder(true);
+      }
+      try {
+        while (nextCursor && canLoadMore && targetIndex < 0) {
+          const page = await loadHistory(nextCursor);
+          const existingIds = new Set(combinedMessages.map((message) => message._id));
+          const earlierMessages = (page.messages || []).filter((message) => !existingIds.has(message._id));
+          combinedMessages = merge(earlierMessages, combinedMessages);
+          setMessages((current) => merge(earlierMessages, current));
+          nextCursor = page.nextCursor || null;
+          canLoadMore = Boolean(page.hasMore);
+          setCursor(nextCursor);
+          setHasMore(canLoadMore);
+          targetIndex = combinedMessages.findIndex((message) => message._id === messageId);
+          if (!earlierMessages.length) break;
+        }
+      } catch (loadError) {
+        setError(loadError.message || 'Unable to find the replied-to message.');
+        return;
+      } finally {
+        loadingOlderRef.current = false;
+        setLoadingOlder(false);
+      }
+    }
+
+    if (targetIndex < 0) {
+      setError('That replied-to message is no longer available in this chat.');
+      return;
+    }
+    setError('');
+    nearBottom.current = false;
+    setHighlightedId(messageId);
+    pendingJumpIndexRef.current = targetIndex;
+    pendingJumpRetryRef.current = false;
+    clearTimeout(highlightTimerRef.current);
+    setTimeout(() => listRef.current?.scrollToIndex({ index: targetIndex, animated: true, viewPosition: 0.5 }), 60);
+    highlightTimerRef.current = setTimeout(() => {
+      setHighlightedId(null);
+      pendingJumpIndexRef.current = null;
+    }, 2200);
+  };
+
+  const stopTyping = () => {
+    clearTimeout(typingTimerRef.current);
+    if (typingSentRef.current) socket.current?.emit('chat:typing', { typing: false });
+    typingSentRef.current = false;
+  };
+
+  const updateMentionSearch = (value, selectionStart) => {
+    const prefix = value.slice(0, selectionStart);
+    const match = /(^|\s|[\(\[\{])@([^\s@]*)$/.exec(prefix);
+    if (!match) {
+      setMentionSearch(null);
+      return;
+    }
+    setMentionSearch({
+      start: selectionStart - match[0].length + match[1].length,
+      end: selectionStart,
+      query: match[2],
+    });
+  };
+
+  const handleComposerSelectionChange = (event) => {
+    const selection = event.nativeEvent.selection;
+    composerSelectionRef.current = selection;
+    setComposerSelection(selection);
+    updateMentionSearch(text, selection.start);
+  };
+
+  const handleTextChange = (value) => {
+    const previousText = composerTextRef.current;
+    const previousSelection = composerSelectionRef.current;
+    const selectionStart = previousSelection.start === previousText.length
+      ? value.length
+      : Math.min(previousSelection.start, value.length);
+    composerTextRef.current = value;
+    composerSelectionRef.current = { start: selectionStart, end: selectionStart };
+    setComposerSelection({ start: selectionStart, end: selectionStart });
+    setText(value);
+    updateMentionSearch(value, selectionStart);
+
+    const chatSocket = socket.current;
+    if (!value.trim() || !chatSocket?.connected) {
+      stopTyping();
+      return;
+    }
+    if (!typingSentRef.current) {
+      chatSocket.emit('chat:typing', { typing: true });
+      typingSentRef.current = true;
+    }
+    clearTimeout(typingTimerRef.current);
+    typingTimerRef.current = setTimeout(stopTyping, 1600);
   };
 
   const runMessageAction = async (event, payload) => {
@@ -495,7 +721,15 @@ export default function ChatScreen({ user }) {
   };
 
   const votePoll = async (message, optionIds) => {
-    try { await runAction('chat:poll:vote', { messageId: message._id, optionIds }); }
+    try {
+      await runAction('chat:poll:vote', { messageId: message._id, optionIds });
+      setPollSelections((current) => {
+        const next = { ...current };
+        delete next[message._id];
+        delete pollSelectionBaseRef.current[message._id];
+        return next;
+      });
+    }
     catch (voteError) { setError(voteError.message); }
   };
 
@@ -585,6 +819,9 @@ export default function ChatScreen({ user }) {
     const mine = uid(item.member?.id) === currentUserId;
     const previous = messages[index - 1];
     const showDate = !previous || dateLabel(previous.createdAt) !== dateLabel(item.createdAt);
+    const groupStart = !previous
+      || uid(previous.member?.id) !== uid(item.member?.id)
+      || dateLabel(previous.createdAt) !== dateLabel(item.createdAt);
     const seenBy = (item.readBy || []).map(uid).filter((id) => id !== currentUserId).length;
     const recipientCount = Math.max(0, members.length - 1);
     const reactions = Object.entries(item.reactions || {}).reduce((groups, [memberId, emoji]) => {
@@ -592,20 +829,44 @@ export default function ChatScreen({ user }) {
       return groups;
     }, {});
     const votes = item.poll?.votes || {};
-    const voterCount = Object.keys(votes).length;
+    const voterCount = Object.values(votes).filter((optionIds) => Array.isArray(optionIds) && optionIds.length > 0).length;
+    const selectedPollOptions = pollSelections[item._id] || votes[currentUserId] || [];
+    const hasPollSelectionDraft = Object.prototype.hasOwnProperty.call(pollSelections, item._id);
     const link = item.text?.match(/https?:\/\/[^\s]+/i)?.[0]?.replace(/[),.!;:]+$/, '');
+    const handleMessagePress = () => {
+      if (!mine) return;
+      const now = Date.now();
+      const lastPress = lastMessagePressRef.current.get(item._id) || 0;
+      if (now - lastPress <= 350) {
+        lastMessagePressRef.current.delete(item._id);
+        setReadersMessage(item);
+        return;
+      }
+      lastMessagePressRef.current.set(item._id, now);
+      setTimeout(() => {
+        if (lastMessagePressRef.current.get(item._id) === now) lastMessagePressRef.current.delete(item._id);
+      }, 350);
+    };
     return (
       <View>
         {showDate && <View style={styles.dateDivider}><Text style={[styles.datePill, { color: palette.muted, backgroundColor: palette.surface }]}>{dateLabel(item.createdAt)}</Text></View>}
-        <View style={[styles.messageRow, mine && { justifyContent: 'flex-end' }]}>
-          <Pressable onLongPress={() => setActionMessage(item)} delayLongPress={350}
-            style={[styles.bubble, mine ? { backgroundColor: ownBubble } : { backgroundColor: palette.surface, borderColor: palette.line, borderWidth: 1 }, mine ? { borderBottomRightRadius: 4 } : { borderBottomLeftRadius: 4 }, highlightedId === item._id && { borderWidth: 2, borderColor: palette.accent }]}>
-            {!mine && (!previous || uid(previous.member?.id) !== uid(item.member?.id)) && <Text style={{ color: palette.success, fontWeight: '800', fontSize: 12 }}>{item.member?.name || 'Jangi member'}</Text>}
+        <View style={[styles.messageRow, mine && styles.messageRowOwn, !groupStart && styles.groupedMessageRow]}>
+          {!mine && (groupStart
+            ? <ChatMemberAvatar member={item.member || {}} size={30} palette={palette} />
+            : <View style={styles.avatarSpacer} />)}
+          <Pressable onPress={handleMessagePress} onLongPress={() => {
+            lastMessagePressRef.current.delete(item._id);
+            setActionMessage(item);
+          }} delayLongPress={350}
+            accessibilityRole={mine ? 'button' : undefined}
+            accessibilityLabel={mine ? 'Message. Double-tap to view read receipts.' : undefined}
+            style={[styles.bubble, !groupStart && (mine ? styles.bubbleGroupedOwn : styles.bubbleGrouped), mine ? { backgroundColor: ownBubble } : { backgroundColor: palette.surface, borderColor: palette.line, borderWidth: 1 }, mine ? { borderBottomRightRadius: 4 } : { borderBottomLeftRadius: 4 }, highlightedId === item._id && { borderWidth: 2, borderColor: palette.accent }]}>
+            {!mine && groupStart && <Text style={{ color: palette.success, fontWeight: '800', fontSize: 12 }}>{item.member?.name || 'Jangi member'}</Text>}
             {item.deletedAt ? <Text style={{ color: palette.muted, fontStyle: 'italic' }}>This message was deleted</Text> : (
               <>
-                {item.replyTo && <Pressable onPress={() => {
-                  const target = messages.findIndex((message) => message._id === item.replyTo.messageId);
-                  if (target >= 0) { listRef.current?.scrollToIndex({ index: target, animated: true, viewPosition: 0.5 }); setHighlightedId(item.replyTo.messageId); setTimeout(() => setHighlightedId(null), 2000); }
+                {item.replyTo && <Pressable onPress={(event) => {
+                  event.stopPropagation?.();
+                  jumpToMessage(item.replyTo.messageId);
                 }} style={[styles.replyPreview, { borderLeftColor: palette.accent, backgroundColor: palette.background }]}>
                   <Text style={{ color: palette.accent, fontWeight: '800', fontSize: 11 }}>{item.replyTo.memberName}</Text>
                   <Text numberOfLines={2} style={{ color: palette.muted, fontSize: 11 }}>{item.replyTo.text || (item.replyTo.hasMedia ? 'Photo or video' : 'Message')}</Text>
@@ -615,21 +876,52 @@ export default function ChatScreen({ user }) {
                 {item.poll && <View style={{ gap: 8, paddingTop: 4 }}>
                   <Text style={{ color: palette.ink, fontSize: 15, fontWeight: '800' }}>{item.poll.question}</Text>
                   {item.poll.options.map((option) => {
-                    const count = Object.values(votes).filter((ids) => ids.includes(option.id)).length;
-                    const selected = (votes[currentUserId] || []).includes(option.id);
+                    const count = Object.values(votes).filter((ids) => Array.isArray(ids) && ids.includes(option.id)).length;
+                    const selected = selectedPollOptions.includes(option.id);
                     const percentage = voterCount ? Math.round((count / voterCount) * 100) : 0;
+                    const voters = Object.entries(votes)
+                      .filter(([, ids]) => Array.isArray(ids) && ids.includes(option.id))
+                      .map(([memberId]) => members.find((member) => uid(member.id) === uid(memberId)) || { id: memberId, name: 'Jangi member' });
                     return <Pressable key={option.id} disabled={Boolean(item.poll.closedAt)}
-                      onPress={() => votePoll(item, item.poll.allowMultiple
-                        ? selected ? (votes[currentUserId] || []).filter((id) => id !== option.id) : [...(votes[currentUserId] || []), option.id]
-                        : [option.id])}
+                      onPress={(event) => {
+                        event.stopPropagation?.();
+                        if (item.poll.allowMultiple) {
+                          setPollSelections((current) => {
+                          if (!Object.prototype.hasOwnProperty.call(current, item._id)) {
+                            pollSelectionBaseRef.current[item._id] = JSON.stringify(votes[currentUserId] || []);
+                          }
+                          const existing = current[item._id] || votes[currentUserId] || [];
+                          const nextOptions = selected
+                            ? existing.filter((id) => id !== option.id)
+                            : [...existing, option.id];
+                          return { ...current, [item._id]: nextOptions };
+                          });
+                        } else votePoll(item, [option.id]);
+                      }}
                       style={[styles.pollOption, { borderColor: palette.line }]}>
                       <View style={styles.rowBetween}><Text style={{ color: palette.ink, flex: 1 }}>{selected ? '◉ ' : '○ '}{option.text}</Text><Text style={{ color: palette.muted, fontSize: 11 }}>{count} · {percentage}%</Text></View>
                       <View style={{ height: 4, backgroundColor: palette.line, borderRadius: 4 }}><View style={{ width: `${percentage}%`, height: '100%', backgroundColor: palette.accent, borderRadius: 4 }} /></View>
+                      {!!voters.length && <View style={styles.pollVoters}>{voters.map((member) => <View key={uid(member.id)} style={styles.pollVoter}>
+                        <ChatMemberAvatar member={member} size={20} palette={palette} />
+                        <Text style={{ color: palette.muted, fontSize: 10 }} numberOfLines={1}>{member.name}</Text>
+                      </View>)}</View>}
                     </Pressable>;
                   })}
                   <Text style={{ color: palette.muted, fontSize: 10 }}>{item.poll.closedAt ? 'Poll closed' : `${voterCount} voter${voterCount === 1 ? '' : 's'}${item.poll.allowMultiple ? ' · Choose all that apply' : ''}`}</Text>
+                  {item.poll.allowMultiple && !item.poll.closedAt && <Pressable
+                    disabled={!hasPollSelectionDraft}
+                    onPress={(event) => {
+                      event.stopPropagation?.();
+                      votePoll(item, selectedPollOptions);
+                    }}
+                    style={[styles.pollSubmit, { backgroundColor: palette.accent, opacity: hasPollSelectionDraft ? 1 : 0.5 }]}>
+                    <Text style={{ color: '#fff', fontSize: 12, fontWeight: '800' }}>Submit selections</Text>
+                  </Pressable>}
                 </View>}
-                {!!item.media?.length && <View style={styles.mediaGrid}>{item.media.map((asset) => <Pressable key={asset.mediaUrl} onPress={() => openGallery(asset, mediaOnly)}>
+                {!!item.media?.length && <View style={styles.mediaGrid}>{item.media.map((asset) => <Pressable key={asset.mediaUrl} onPress={(event) => {
+                  event.stopPropagation?.();
+                  openGallery(asset, mediaOnly);
+                }}>
                   <View style={[styles.mediaTile, { backgroundColor: palette.background }]}>
                     {asset.mediaType === 'image' ? <Image source={{ uri: asset.mediaUrl }} style={styles.mediaImage} resizeMode="cover" />
                       : <View style={styles.videoPlaceholder}><Ionicons name="play-circle" size={40} color={palette.accent} /><Text style={{ color: palette.ink }}>Video</Text></View>}
@@ -637,10 +929,28 @@ export default function ChatScreen({ user }) {
                 </Pressable>)}</View>}
               </>
             )}
-            <View style={styles.messageFooter}><Text style={{ color: palette.muted, fontSize: 10 }}>{timeLabel(item.createdAt)}</Text>{mine && <Pressable onPress={() => setReadersMessage(item)}><Text style={{ color: seenBy ? '#1686B0' : palette.muted, fontSize: 10 }}>✓{seenBy ? '✓' : ''} {seenBy}/{recipientCount}</Text></Pressable>}</View>
+            <View style={styles.messageFooter}>
+              <Pressable onPress={(event) => {
+                event.stopPropagation?.();
+                setActionMessage(item);
+              }} accessibilityLabel="Message options"><Ionicons name="ellipsis-horizontal" size={14} color={palette.muted} /></Pressable>
+              {mine && <Pressable onPress={(event) => {
+                event.stopPropagation?.();
+                setReadersMessage(item);
+              }} accessibilityLabel={`Seen by ${seenBy} of ${recipientCount} members. View read times.`}>
+                <Text style={{ color: seenBy >= recipientCount && recipientCount > 0 ? '#1686B0' : palette.muted, fontSize: 10 }}>✓{seenBy ? '✓' : ''} {seenBy}/{recipientCount}</Text>
+              </Pressable>}
+              <Text style={{ color: palette.muted, fontSize: 10 }}>{timeLabel(item.createdAt)}</Text>
+            </View>
             {Object.entries(reactions).length > 0 && <View style={{ flexDirection: 'row', gap: 4, flexWrap: 'wrap' }}>{Object.entries(reactions).map(([emoji, ids]) =>
-              <Pressable key={emoji} onPress={() => runMessageAction('chat:reaction', { messageId: item._id, emoji })} style={[styles.reactionChip, { backgroundColor: palette.surface }]}><Text>{emoji} {ids.length}</Text></Pressable>)}</View>}
-            {item.poll && !item.poll.closedAt && uid(item.member?.id) === currentUserId && <Pressable onPress={() => runMessageAction('chat:poll:close', { messageId: item._id })}><Text style={{ color: palette.accent, fontSize: 11, fontWeight: '700' }}>Close poll</Text></Pressable>}
+              <Pressable key={emoji} onPress={(event) => {
+                event.stopPropagation?.();
+                runMessageAction('chat:reaction', { messageId: item._id, emoji });
+              }} style={[styles.reactionChip, { backgroundColor: palette.surface }]}><Text>{emoji} {ids.length}</Text></Pressable>)}</View>}
+            {item.poll && !item.poll.closedAt && uid(item.member?.id) === currentUserId && <Pressable onPress={(event) => {
+              event.stopPropagation?.();
+              runMessageAction('chat:poll:close', { messageId: item._id });
+            }}><Text style={{ color: palette.accent, fontSize: 11, fontWeight: '700' }}>Close poll</Text></Pressable>}
           </Pressable>
         </View>
       </View>
@@ -657,7 +967,7 @@ export default function ChatScreen({ user }) {
         <Pressable style={styles.headerButton} onPress={loadSharedMedia} accessibilityLabel="Shared photos and videos"><Ionicons name="images-outline" size={21} color="#fff" /></Pressable>
         <Pressable style={styles.headerButton} onPress={() => setPollVisible(true)} accessibilityLabel="Create a poll"><Ionicons name="stats-chart-outline" size={20} color="#fff" /></Pressable>
         {isAdmin && <Pressable style={styles.headerButton} onPress={() => setShowAppearance(true)} accessibilityLabel="Chat appearance"><Ionicons name="color-palette-outline" size={20} color="#fff" /></Pressable>}
-        <Pressable style={[styles.headerButton, { opacity: callLoading || callRoom ? 0.55 : 1 }]} disabled={callLoading || Boolean(callRoom)} onPress={joinOrStartCall} accessibilityLabel={activeCall ? 'Join group video call' : 'Start group video call'}>
+        <Pressable style={[styles.headerButton, { opacity: callLoading ? 0.55 : 1 }]} disabled={callLoading} onPress={openCall} accessibilityLabel={activeCall ? 'Join group video call' : 'Start group video call'}>
           {callLoading ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name={activeCall ? 'videocam' : 'videocam-outline'} size={21} color="#fff" />}
         </Pressable>
         <Pressable style={styles.headerButton} onPress={openChatSettings} accessibilityLabel="Chat settings"><Ionicons name="settings-outline" size={20} color="#fff" /></Pressable>
@@ -665,6 +975,7 @@ export default function ChatScreen({ user }) {
       {loading ? <View style={styles.center}><ActivityIndicator color={palette.accent} /><Text style={{ color: palette.muted }}>Opening group chat…</Text></View> : (
         <>
           {!!error && <Pressable onPress={() => setError('')} style={[styles.errorBanner, { backgroundColor: palette.surface }]}><Text style={{ color: palette.danger }}>{error}  ×</Text></Pressable>}
+          {!!callError && <Pressable onPress={clearCallError} style={[styles.errorBanner, { backgroundColor: palette.surface }]}><Text style={{ color: palette.danger }}>{callError}  ×</Text></Pressable>}
           <ImageBackground source={appearance.backgroundImage ? { uri: appearance.backgroundImage } : undefined}
             style={{ flex: 1 }} imageStyle={{ opacity: 0.12 }}>
           <FlatList ref={listRef} data={messages} keyExtractor={(item) => item._id} renderItem={renderMessage}
@@ -677,6 +988,16 @@ export default function ChatScreen({ user }) {
             }}
             scrollEventThrottle={100}
             onContentSizeChange={() => { if (nearBottom.current && !loadingOlder) listRef.current?.scrollToEnd({ animated: false }); }}
+            onScrollToIndexFailed={({ index, averageItemLength }) => {
+              listRef.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+              if (pendingJumpIndexRef.current !== index || pendingJumpRetryRef.current) return;
+              pendingJumpRetryRef.current = true;
+              setTimeout(() => {
+                if (pendingJumpIndexRef.current === index) {
+                  listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.5 });
+                }
+              }, 80);
+            }}
             ListHeaderComponent={hasMore ? <Pressable disabled={loadingOlder} onPress={loadEarlier} style={styles.loadEarlier}>
               {loadingOlder ? <ActivityIndicator size="small" color={palette.accent} /> : <Ionicons name="chevron-up" size={16} color={palette.accent} />}
               <Text style={{ color: palette.accent, fontWeight: '700' }}>Load earlier messages</Text>
@@ -686,12 +1007,49 @@ export default function ChatScreen({ user }) {
           </ImageBackground>
           {!!typingText && <Text style={[styles.typing, { color: palette.accent }]}>{typingText}</Text>}
           {mentionSearch && <View style={[styles.mentionSuggestions, { backgroundColor: palette.surface, borderColor: palette.line }]}>
-            {mentionSuggestions.map((member) => <Pressable key={uid(member.id)} onPress={() => selectMention(member)} style={[styles.mentionRow, { borderBottomColor: palette.line }]}>
-              <View style={[styles.memberAvatar, { backgroundColor: palette.accentWash }]}><Text style={{ color: palette.accent, fontWeight: '800' }}>{member.name?.[0]?.toUpperCase() || 'J'}</Text></View>
-              <Text style={{ color: palette.ink, fontWeight: '700', flex: 1 }}>{member.name}</Text>
-              <Text style={{ color: onlineIds.has(uid(member.id)) ? palette.success : palette.muted, fontSize: 10 }}>{onlineIds.has(uid(member.id)) ? 'Online' : 'Member'}</Text>
-            </Pressable>)}
+            {mentionSuggestions.map((member) => {
+              const online = onlineIds.has(uid(member.id));
+              const status = online ? 'Online' : member.lastSeenAt ? formatLastSeen(member.lastSeenAt, lastSeenRefresh || Date.now()) : 'Offline';
+              return <Pressable key={uid(member.id)} onPress={() => selectMention(member)} style={[styles.mentionRow, { borderBottomColor: palette.line }]}>
+                <ChatMemberAvatar member={member} palette={palette} online={online} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: palette.ink, fontWeight: '700' }} numberOfLines={1}>{member.name}</Text>
+                  <Text style={{ color: online ? palette.success : palette.muted, fontSize: 10 }} numberOfLines={1}>{status}</Text>
+                </View>
+                <Ionicons name="at" size={17} color={palette.accent} />
+              </Pressable>;
+            })}
             {!mentionSuggestions.length && <Text style={{ color: palette.muted, padding: 12, fontSize: 12 }}>No members match that mention.</Text>}
+          </View>}
+          {summaryMember && <View style={[styles.summaryPreview, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+            <View style={styles.summaryHeader}>
+              <View style={[styles.summaryIcon, { backgroundColor: palette.accentWash }]}>
+                <Ionicons name="stats-chart" size={17} color={palette.accent} />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: palette.ink, fontWeight: '800' }} numberOfLines={1}>Jangi history · {summaryMember.name}</Text>
+                <Text style={{ color: palette.muted, fontSize: 11 }}>Private preview · nothing shared yet</Text>
+              </View>
+              <Pressable onPress={() => {
+                summaryRequestRef.current += 1;
+                setSummaryMember(null);
+                setMemberSummary(null);
+                setSummaryError('');
+                setSummaryLoading(false);
+              }} accessibilityLabel="Dismiss Jangi summary preview">
+                <Ionicons name="close" size={19} color={palette.muted} />
+              </Pressable>
+            </View>
+            {summaryLoading
+              ? <View style={styles.summaryLoading}><ActivityIndicator size="small" color={palette.accent} /><Text style={{ color: palette.muted, fontSize: 12 }}>Loading current-cycle details…</Text></View>
+              : summaryError
+                ? <Text style={{ color: palette.danger, fontSize: 12 }}>{summaryError}</Text>
+                : memberSummary && <ScrollView style={{ maxHeight: 140 }}><Text style={{ color: palette.ink, fontSize: 12, lineHeight: 18 }}>{buildJangiSummaryText(memberSummary)}</Text>
+                  {!memberSummary.visibility?.savings && <Text style={{ color: palette.muted, fontSize: 11, marginTop: 6 }}>Savings balance is hidden for accounts without savings-management access.</Text>}
+                </ScrollView>}
+            {memberSummary && <Pressable onPress={addSummaryToDraft} style={[styles.summaryAction, { backgroundColor: palette.accent }]} accessibilityLabel="Add Jangi history summary to message draft">
+              <Ionicons name="add" size={17} color="#fff" /><Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>Add summary to draft</Text>
+            </Pressable>}
           </View>}
           <View style={[styles.composer, { backgroundColor: palette.background, borderColor: palette.line }]}>
             {replyingTo && <View style={[styles.replyBar, { backgroundColor: palette.surface, borderColor: palette.line }]}>
@@ -701,13 +1059,10 @@ export default function ChatScreen({ user }) {
             <View style={styles.composerRow}>
               <Pressable onPress={chooseMedia} disabled={sending || uploading} style={styles.attachButton} accessibilityLabel="Attach photo or video">{uploading ? <Text style={{ color: palette.accent, fontSize: 10 }}>{uploadProgress}%</Text> : <Ionicons name="add" size={25} color={palette.muted} />}</Pressable>
               <TextInput style={[styles.input, { backgroundColor: palette.surface, color: palette.ink }]} value={text}
-                onChangeText={(value) => {
-                  setText(value);
-                  const match = value.match(/(?:^|\s)@([^\n@]*)$/);
-                  setMentionSearch(match ? { start: value.length - match[1].length - 1, query: match[1] } : null);
-                  socket.current?.emit('chat:typing', { typing: Boolean(value.trim()) });
-                }}
-                onBlur={() => socket.current?.emit('chat:typing', { typing: false })}
+                selection={composerSelection}
+                onChangeText={handleTextChange}
+                onSelectionChange={handleComposerSelectionChange}
+                onBlur={stopTyping}
                 placeholder="Message everyone…" placeholderTextColor={palette.muted} multiline maxLength={2000} accessibilityLabel="Group chat message" />
               <Pressable onPress={sendMessage} disabled={sending || !text.trim()} style={[styles.sendButton, { backgroundColor: palette.accent, opacity: sending || !text.trim() ? 0.5 : 1 }]}>
                 {sending ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name="arrow-up" size={22} color="#fff" />}
@@ -752,12 +1107,12 @@ export default function ChatScreen({ user }) {
             <View style={styles.rowBetween}><View><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Jangi members</Text><Text style={{ color: palette.muted }}>{onlineMembers.length} online · {members.length} total</Text></View><Pressable onPress={() => setShowMembers(false)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
             <FlatList data={[...members].sort((a, b) => Number(onlineIds.has(uid(b.id))) - Number(onlineIds.has(uid(a.id))))} keyExtractor={(member) => uid(member.id)}
               renderItem={({ item }) => <Pressable onPress={() => loadMemberSummary(item)} style={[styles.memberRow, { borderBottomColor: palette.line }]}>
-                {item.picture
-                  ? <Image source={{ uri: item.picture }} style={styles.memberAvatar} />
-                  : <View style={[styles.memberAvatar, { backgroundColor: palette.accentWash }]}><Text style={{ color: palette.accent, fontWeight: '800' }}>{item.name?.[0]?.toUpperCase() || 'J'}</Text></View>}
+                <ChatMemberAvatar member={item} palette={palette} online={onlineIds.has(uid(item.id))} />
                 <Text style={{ color: palette.ink, flex: 1 }}>{item.name}</Text>
                 <View style={[styles.onlineDot, { backgroundColor: onlineIds.has(uid(item.id)) ? '#55C98B' : palette.muted }]} />
-                <Text style={{ color: palette.muted, fontSize: 11 }}>{onlineIds.has(uid(item.id)) ? 'Online' : item.lastSeenAt ? `Seen ${new Date(item.lastSeenAt).toLocaleDateString()}` : 'Offline'}</Text>
+                <Text style={{ color: onlineIds.has(uid(item.id)) ? palette.success : palette.muted, fontSize: 11 }}>
+                  {onlineIds.has(uid(item.id)) ? 'Online' : item.lastSeenAt ? formatLastSeen(item.lastSeenAt, lastSeenRefresh || Date.now()) : 'Offline'}
+                </Text>
                 <Ionicons name="chevron-forward" size={16} color={palette.muted} />
               </Pressable>}
               ListEmptyComponent={<Text style={{ color: palette.muted, padding: 18 }}>Member list is unavailable.</Text>} />
@@ -878,12 +1233,24 @@ export default function ChatScreen({ user }) {
         </View>
       </Modal>
 
-      <Modal visible={Boolean(memberSummary)} transparent animationType="slide" onRequestClose={() => setMemberSummary(null)}>
-        <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => setMemberSummary(null)} />
+      <Modal visible={Boolean(memberSummary && !summaryMember)} transparent animationType="slide" onRequestClose={() => {
+        summaryRequestRef.current += 1;
+        setMemberSummary(null);
+        setSummaryLoading(false);
+      }}>
+        <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => {
+          summaryRequestRef.current += 1;
+          setMemberSummary(null);
+          setSummaryLoading(false);
+        }} />
           <View style={[styles.sheet, { backgroundColor: palette.surface, maxHeight: '85%' }]}>
             <View style={styles.rowBetween}>
               <Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>{memberSummary?.member?.name || 'Jangi member'}</Text>
-              <Pressable onPress={() => setMemberSummary(null)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable>
+              <Pressable onPress={() => {
+                summaryRequestRef.current += 1;
+                setMemberSummary(null);
+                setSummaryLoading(false);
+              }}><Ionicons name="close" size={22} color={palette.muted} /></Pressable>
             </View>
             {(summaryLoading || memberSummary?.loading) && <ActivityIndicator color={palette.accent} />}
             {!!memberSummary?.error && <Text style={{ color: palette.danger }}>{memberSummary.error}</Text>}
@@ -911,17 +1278,6 @@ export default function ChatScreen({ user }) {
         </View>
       </Modal>
 
-      <ChatVideoCallRoom
-        visible={Boolean(callRoom)}
-        serverUrl={callRoom?.url}
-        token={callRoom?.token}
-        call={callRoom?.call}
-        currentUserId={currentUserId}
-        palette={palette}
-        headerColor={headerColor}
-        onLeave={leaveCall}
-        onEnd={endCall}
-      />
     </KeyboardAvoidingView>
   );
 }
@@ -937,8 +1293,13 @@ const styles = StyleSheet.create({
   messageList: { paddingHorizontal: 10, paddingTop: 6, paddingBottom: 12 },
   dateDivider: { alignItems: 'center', marginVertical: 10 },
   datePill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 10, fontSize: 10, overflow: 'hidden' },
-  messageRow: { flexDirection: 'row', marginBottom: 5 },
+  messageRow: { flexDirection: 'row', alignItems: 'flex-end', gap: 7, marginBottom: 5 },
+  messageRowOwn: { justifyContent: 'flex-end' },
+  groupedMessageRow: { marginBottom: 2 },
+  avatarSpacer: { width: 30 },
   bubble: { maxWidth: '84%', borderRadius: 12, paddingHorizontal: 10, paddingVertical: 7, gap: 5 },
+  bubbleGrouped: { borderTopLeftRadius: 5 },
+  bubbleGroupedOwn: { borderTopRightRadius: 5 },
   messageFooter: { flexDirection: 'row', justifyContent: 'flex-end', alignItems: 'center', gap: 7 },
   replyPreview: { borderLeftWidth: 3, padding: 7, gap: 3, borderRadius: 5 },
   mediaGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 5, paddingTop: 3 },
@@ -948,6 +1309,9 @@ const styles = StyleSheet.create({
   link: { width: 210, borderWidth: 1, borderRadius: 9, overflow: 'hidden' },
   linkImage: { width: '100%', height: 100 },
   pollOption: { padding: 8, borderWidth: 1, borderRadius: 9, gap: 5 },
+  pollVoters: { flexDirection: 'row', flexWrap: 'wrap', gap: 7 },
+  pollVoter: { maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: 4 },
+  pollSubmit: { minHeight: 34, alignItems: 'center', justifyContent: 'center', borderRadius: 9, paddingHorizontal: 10 },
   reactionChip: { borderRadius: 20, paddingHorizontal: 7, paddingVertical: 2 },
   typing: { paddingHorizontal: 14, paddingVertical: 4, fontSize: 11, fontWeight: '700' },
   composer: { borderTopWidth: StyleSheet.hairlineWidth, paddingHorizontal: 8, paddingVertical: 7 },
@@ -968,9 +1332,16 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   memberRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 9, borderBottomWidth: StyleSheet.hairlineWidth },
   memberAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  avatarWrap: { alignItems: 'center', justifyContent: 'center', overflow: 'visible' },
+  avatarStatus: { position: 'absolute', right: -1, bottom: -1, width: 10, height: 10, borderWidth: 2, borderRadius: 5 },
   mentionSuggestions: { maxHeight: 220, borderWidth: 1, borderRadius: 12, marginHorizontal: 10, marginBottom: 6, overflow: 'hidden' },
   mentionRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   onlineDot: { width: 7, height: 7, borderRadius: 4 },
+  summaryPreview: { borderWidth: 1, borderRadius: 12, marginHorizontal: 10, marginBottom: 6, padding: 11, gap: 8 },
+  summaryHeader: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  summaryIcon: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: 10 },
+  summaryLoading: { minHeight: 36, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  summaryAction: { minHeight: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 5, borderRadius: 9, paddingHorizontal: 10 },
   galleryTile: { width: '31%', aspectRatio: 1, margin: '1%', alignItems: 'center', justifyContent: 'center', borderRadius: 8, overflow: 'hidden' },
   galleryImage: { width: '100%', height: '100%' },
   swatch: { width: 22, height: 22, borderRadius: 11 },

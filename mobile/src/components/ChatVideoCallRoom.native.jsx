@@ -96,7 +96,7 @@ function Controls({ palette, call, currentUserId, onLeave, onEnd }) {
   );
 }
 
-export default function ChatVideoCallRoom({ visible, serverUrl, token, call, currentUserId, palette, headerColor, onLeave, onEnd }) {
+export default function ChatVideoCallRoom({ visible, minimized = false, serverUrl, token, call, currentUserId, palette, headerColor, onLeave, onEnd, onMinimize, onRestore }) {
   const [ready, setReady] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
@@ -124,13 +124,28 @@ export default function ChatVideoCallRoom({ visible, serverUrl, token, call, cur
   }, [ready]);
   if (!call) return null;
   return (
-    <Modal visible={visible} animationType="slide" onRequestClose={onLeave}>
+    <>
+    {visible && minimized && <View style={[styles.miniCall, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+      <Pressable onPress={onRestore} style={styles.miniCallMain}>
+        <Ionicons name="videocam" size={18} color={palette.accent} />
+        <View style={{ flex: 1 }}>
+          <Text style={{ color: palette.ink, fontSize: 12, fontWeight: '800' }}>Jangi group call</Text>
+          <Text style={{ color: palette.muted, fontSize: 10 }}>{call.participants.length} participants · Tap to return</Text>
+        </View>
+        <Ionicons name="chevron-up" size={18} color={palette.muted} />
+      </Pressable>
+      <Pressable onPress={onLeave} style={styles.miniLeave} accessibilityLabel="Leave minimized call">
+        <Ionicons name="call" size={18} color="#fff" />
+      </Pressable>
+    </View>}
+    <Modal visible={visible && !minimized} animationType="slide" onRequestClose={onLeave}>
       <View style={[styles.screen, { backgroundColor: palette.background }]}>
         <View style={[styles.header, { backgroundColor: headerColor }]}>
           <View style={{ flex: 1 }}>
-            <Text style={styles.headerTitle}>Jangi group call</Text>
+            <Text style={styles.headerTitle}>{call.startedBy === currentUserId && call.participants.length < 2 ? 'Calling Jangi members' : 'Jangi group call'}</Text>
             <Text style={styles.headerSubtitle}>{call.participants.length} of 3 participants</Text>
           </View>
+          <Pressable onPress={onMinimize} style={styles.close} accessibilityLabel="Minimize call"><Ionicons name="chevron-down" size={24} color="#fff" /></Pressable>
           <Pressable onPress={onLeave} style={styles.close}><Ionicons name="close" size={24} color="#fff" /></Pressable>
         </View>
         {!!error && <Text style={{ color: palette.danger, padding: 12 }}>{error}</Text>}
@@ -151,6 +166,7 @@ export default function ChatVideoCallRoom({ visible, serverUrl, token, call, cur
           : <View style={styles.loading}>{error ? <Text style={{ color: palette.danger }}>{error}</Text> : <ActivityIndicator color={palette.accent} />}</View>}
       </View>
     </Modal>
+    </>
   );
 }
 
@@ -160,6 +176,9 @@ const styles = StyleSheet.create({
   headerTitle: { color: '#fff', fontSize: 17, fontWeight: '800' },
   headerSubtitle: { color: '#E1F2EE', fontSize: 12 },
   close: { width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 22 },
+  miniCall: { position: 'absolute', zIndex: 1000, elevation: 24, right: 14, bottom: 18, width: 290, minHeight: 62, flexDirection: 'row', alignItems: 'center', borderRadius: 17, borderWidth: 1, padding: 7 },
+  miniCallMain: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 8, paddingVertical: 6 },
+  miniLeave: { width: 43, height: 43, alignItems: 'center', justifyContent: 'center', borderRadius: 23, backgroundColor: '#D73A49' },
   grid: { flexGrow: 1, justifyContent: 'center', gap: 8, padding: 10 },
   row: { gap: 8 },
   tile: { flex: 1, aspectRatio: 0.78, minHeight: 190, borderRadius: 14, overflow: 'hidden', alignItems: 'center', justifyContent: 'center' },

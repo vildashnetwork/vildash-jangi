@@ -19,9 +19,10 @@ intended administrator has registered.
 Chat photo and video uploads require `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
 and `CLOUDINARY_API_SECRET` in `backend\.env`. The secret stays on the backend;
 uploads are signed and limited to 50 MB each.
-Optional group video calling uses LiveKit. Set `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
-and `LIVEKIT_API_SECRET` in `backend\.env`; without all three, call controls stay
-unavailable. Keep the API secret on the backend.
+Group video calling uses LiveKit on the web and in native apps. Set `LIVEKIT_URL`,
+`LIVEKIT_API_KEY`, and `LIVEKIT_API_SECRET` in `backend\.env`; without all three,
+calls are unavailable. Web calls require HTTPS and browser camera/microphone
+permissions. Keep the API secret on the backend.
 
     npm test
     npm run dev
@@ -51,9 +52,9 @@ Web chat notifications use the `WEB_PUSH_VAPID_PUBLIC_KEY` and
 private key on the server; the app fetches only the public key for browser
 subscriptions. Web push requires HTTPS in production (localhost is allowed for
 development).
-LiveKit calls also need a custom native development or production build (Expo Go
-does not include the WebRTC native module). The web client can see and join call
-sessions but uses the installed Android/iOS app for camera and microphone media.
+Native LiveKit calls need a custom development or production build (Expo Go does
+not include the WebRTC native module). Browser calls use LiveKit directly and need
+HTTPS plus camera and microphone permissions.
 
 ## How it works
 1. The first account to register becomes the administrator.
@@ -65,7 +66,7 @@ sessions but uses the installed Android/iOS app for camera and microphone media.
 7. Members select one or more unpaid cycle months and see each month’s status and the combined contribution, MeSomb charge, late fine, and total before paying. Multiple selected months are sent as one payment request. A paid or pending month cannot be charged again; the backend also enforces this rule. Monthly contributions are due by the 27th. The MeSomb charge is calculated at 100 FCFA per 1,000 FCFA of contribution; a 100 FCFA daily late fine starts on the 28th and accrues until that month is paid.
 8. Members pay each month by MTN MoMo or Orange Money through MeSomb.
 9. After the required contributions arrive, the administrator sends each payout by MeSomb to the member’s registered MTN or Orange number. Cash payouts are not supported.
-10. Approved members can use the live group chat with presence, per-person read receipts, replies, reactions, polls, member summaries, shared-media browsing, safe link previews, and photos/videos. Administrators can set the shared chat theme and background; members can manage chat push alerts.
+10. Approved members can use the live group chat with presence and last-seen status, member mentions with privacy-gated Jangi summaries, per-person read receipts, replies, reactions, polls with voter identities, shared-media browsing, safe link previews, photos/videos, and three-person video calls. Administrators can set the shared chat theme and background; members can manage chat and call alerts.
 11. Administrators can export transaction CSV reports for a selected date range.
 12. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
 13. Push notifications are sent for approvals, announcements, and new group messages; group announcements are also available from the in-app notifications bell. Light/dark appearance is saved on the device.
@@ -82,4 +83,5 @@ Each member's total cycle contributions match their scheduled payout; MeSomb cha
 
 ## Not included yet
 Google sign-in, assistance payouts, app icon. Live video calling requires the
-optional LiveKit environment values and a native development/production build.
+optional LiveKit environment values; native calls also require a development or
+production build.

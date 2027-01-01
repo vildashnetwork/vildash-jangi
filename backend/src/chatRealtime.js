@@ -202,8 +202,8 @@ export function attachChatNamespace(io, { chatCallSessions } = {}) {
             User.distinct('_id', { status: 'approved', _id: { $ne: user._id } })
               .then((recipients) => notifyUsers(recipients, {
                 title: user.name,
-                body: 'A Jangi group video call has started.',
-                data: { screen: 'ChatCall' },
+                body: `${user.name || 'A Jangi member'} is calling the Jangi group.`,
+                data: { screen: 'ChatCall', roomName: call.roomName },
               }, [...activeCallSockets.keys()]))
               .catch((error) => console.error('Group call notification failed:', error.message));
           }
