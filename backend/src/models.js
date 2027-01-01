@@ -72,22 +72,27 @@ const paymentSchema = new Schema({
   note: String,
 }, { timestamps: true });
 
-// Uniqueness indexes also block a second live payment for any selected month.
-paymentSchema.index(
-  { direction: 1, cycle: 1, user: 1, round: 1 },
-  { unique: true, partialFilterExpression: { status: { $in: ['pending', 'success'] } } },
-);
-paymentSchema.index(
-  { direction: 1, cycle: 1, user: 1, rounds: 1 },
-  {
-    unique: true,
-    partialFilterExpression: {
-      rounds: { $exists: true },
-      status: { $in: ['pending', 'success'] },
-    },
-  },
-);
 export const Payment = model('Payment', paymentSchema);
+
+const contributionSlotSchema = new Schema({
+  cycle: ref('Cycle'),
+  user: ref('User'),
+  round: { type: Number, min: 1, required: true },
+  payment: { type: Schema.Types.ObjectId, ref: 'Payment' },
+  status: { type: String, enum: ['pending', 'success', 'conflict'], required: true },
+}, { timestamps: true });
+// Per-month reservation locks avoid building unique indexes over legacy payment history.
+contributionSlotSchema.index({ cycle: 1, user: 1, round: 1 }, { unique: true });
+export const ContributionSlot = model('ContributionSlot', contributionSlotSchema);
+
+const payoutSlotSchema = new Schema({
+  cycle: ref('Cycle'),
+  round: { type: Number, min: 1, required: true },
+  payment: { type: Schema.Types.ObjectId, ref: 'Payment' },
+  status: { type: String, enum: ['pending', 'success', 'conflict'], required: true },
+}, { timestamps: true });
+payoutSlotSchema.index({ cycle: 1, round: 1 }, { unique: true });
+export const PayoutSlot = model('PayoutSlot', payoutSlotSchema);
 
 const fund = { type: String, enum: ['savings', 'assistance'], required: true };
 

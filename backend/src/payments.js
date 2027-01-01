@@ -3,14 +3,107 @@ import {
   AppError, contributionQuote, normalizePhone, paidContributionCount, payoutAmount,
   roundDueDate, validateContributionRounds, validateCycleStart,
 } from './logic.js';
-import { Cycle, Payment, User } from './models.js';
+import { ContributionSlot, Cycle, Payment, PayoutSlot, User } from './models.js';
 
-async function reserve(fields) {
-  try {
-    return await Payment.create({ ...fields, reference: randomUUID() });
-  } catch (error) {
-    if (error.code === 11000) throw new AppError(409, 'This payment is already paid or being processed');
-    throw error;
+function paymentRounds(payment) {
+  const rounds = Array.isArray(payment.rounds) && payment.rounds.length ? payment.rounds : [payment.round];
+  return [...new Set(rounds.filter((round) => Number.isInteger(round) && round > 0))];
+}
+
+export function groupContributionSlots(payments) {
+  const grouped = new Map();
+  for (const payment of payments) {
+    if (!payment.cycle || !payment.user) continue;
+    for (const round of paymentRounds(payment)) {
+      const key = `${String(payment.cycle)}:${String(payment.user)}:${round}`;
+      const slot = grouped.get(key) || {
+        cycle: payment.cycle,
+        user: payment.user,
+        round,
+        payments: new Map(),
+      };
+      slot.payments.set(String(payment._id), payment.status);
+      grouped.set(key, slot);
+    }
+  }
+  return [...grouped.values()].map((slot) => ({
+    cycle: slot.cycle,
+    user: slot.user,
+    round: slot.round,
+    conflict: slot.payments.size > 1,
+    payment: slot.payments.size === 1 ? [...slot.payments.keys()][0] : null,
+    status: slot.payments.size > 1 ? 'conflict' : [...slot.payments.values()][0],
+  }));
+}
+
+export function groupPayoutSlots(payments) {
+  const grouped = new Map();
+  for (const payment of payments) {
+    if (!payment.cycle || !Number.isInteger(payment.round) || payment.round < 1) continue;
+    const key = `${String(payment.cycle)}:${payment.round}`;
+    const slot = grouped.get(key) || { cycle: payment.cycle, round: payment.round, payments: new Map() };
+    slot.payments.set(String(payment._id), payment.status);
+    grouped.set(key, slot);
+  }
+  return [...grouped.values()].map((slot) => ({
+    cycle: slot.cycle,
+    round: slot.round,
+    conflict: slot.payments.size > 1,
+    payment: slot.payments.size === 1 ? [...slot.payments.keys()][0] : null,
+    status: slot.payments.size > 1 ? 'conflict' : [...slot.payments.values()][0],
+  }));
+}
+
+/** Rebuild month locks from persisted, non-failed contribution payments. */
+export async function migrateContributionSlots() {
+  const [activeContributions, failedContributions, activePayouts, failedPayouts] = await Promise.all([
+    Payment.find({ direction: 'in', status: { $in: ['pending', 'success'] } })
+      .select('_id cycle user round rounds status').lean(),
+    Payment.find({ direction: 'in', status: 'failed' }).distinct('_id'),
+    Payment.find({ direction: 'out', status: { $in: ['pending', 'success'] } })
+      .select('_id cycle round status').lean(),
+    Payment.find({ direction: 'out', status: 'failed' }).distinct('_id'),
+  ]);
+  const contributionGroups = groupContributionSlots(activeContributions);
+  if (contributionGroups.length) {
+    await ContributionSlot.bulkWrite(contributionGroups.map((slot) => ({
+      updateOne: {
+        filter: { cycle: slot.cycle, user: slot.user, round: slot.round },
+        update: slot.conflict
+          ? { $set: { status: 'conflict' }, $unset: { payment: 1 } }
+          : { $set: { status: slot.status, payment: slot.payment } },
+        upsert: true,
+      },
+    })));
+  }
+  const payoutGroups = groupPayoutSlots(activePayouts);
+  if (payoutGroups.length) {
+    await PayoutSlot.bulkWrite(payoutGroups.map((slot) => ({
+      updateOne: {
+        filter: { cycle: slot.cycle, round: slot.round },
+        update: slot.conflict
+          ? { $set: { status: 'conflict' }, $unset: { payment: 1 } }
+          : { $set: { status: slot.status, payment: slot.payment } },
+        upsert: true,
+      },
+    })));
+  }
+  if (failedContributions.length) {
+    await ContributionSlot.deleteMany({
+      payment: { $in: failedContributions },
+      status: { $ne: 'conflict' },
+    });
+  }
+  if (failedPayouts.length) {
+    await PayoutSlot.deleteMany({
+      payment: { $in: failedPayouts },
+      status: { $ne: 'conflict' },
+    });
+  }
+  const conflicts = contributionGroups.filter((slot) => slot.conflict).length
+    + payoutGroups.filter((slot) => slot.conflict).length;
+  if (conflicts) {
+    console.error(`Found ${conflicts} payment slot(s) with multiple active payment records. Those slots are blocked pending reconciliation.`);
   }
 }
 
@@ -39,6 +132,15 @@ async function settle(payment, { status, gatewayId }) {
     { _id: payment._id, status: 'pending' },
     { status, ...(gatewayId && { gatewayId }) },
   );
+  if (payment.direction === 'in' && status === 'success') {
+    await ContributionSlot.updateMany({ payment: payment._id }, { $set: { status: 'success' } });
+  } else if (payment.direction === 'in' && status === 'failed') {
+    await ContributionSlot.deleteMany({ payment: payment._id });
+  } else if (payment.direction === 'out' && status === 'success') {
+    await PayoutSlot.updateMany({ payment: payment._id }, { $set: { status: 'success' } });
+  } else if (payment.direction === 'out' && status === 'failed') {
+    await PayoutSlot.deleteMany({ payment: payment._id });
+  }
   if (status === 'success' && payment.direction === 'out') await closeIfDone(payment.cycle);
 }
 
@@ -96,7 +198,7 @@ export async function payContribution(gateway, { cycle, user, phone, service, ro
   const serviceFee = monthlyBreakdown.reduce((sum, item) => sum + item.serviceFee, 0);
   const lateDays = monthlyBreakdown.reduce((sum, item) => sum + item.lateDays, 0);
   const lateFee = monthlyBreakdown.reduce((sum, item) => sum + item.lateFee, 0);
-  const payment = await reserve({
+  const fields = {
     direction: 'in',
     cycle: cycle._id,
     user: user._id,
@@ -110,7 +212,30 @@ export async function payContribution(gateway, { cycle, user, phone, service, ro
     lateFee,
     phone: normalizePhone(phone),
     service,
-  });
+  };
+  const session = await Payment.startSession();
+  let payment;
+  try {
+    await session.withTransaction(async () => {
+      await ContributionSlot.create(selectedRounds.map((round) => ({
+        cycle: cycle._id,
+        user: user._id,
+        round,
+        status: 'pending',
+      })), { session });
+      [payment] = await Payment.create([{ ...fields, reference: randomUUID() }], { session });
+      await ContributionSlot.updateMany(
+        { cycle: cycle._id, user: user._id, round: { $in: selectedRounds } },
+        { $set: { payment: payment._id } },
+        { session },
+      );
+    });
+  } catch (error) {
+    if (error.code === 11000) throw new AppError(409, 'This payment is already paid or being processed');
+    throw error;
+  } finally {
+    await session.endSession();
+  }
   return send(gateway, payment);
 }
 
@@ -150,7 +275,7 @@ export async function payOut(gateway, { cycle, userId, service, note }) {
   }
 
   const user = await User.findById(userId);
-  const payment = await reserve({
+  const fields = {
     direction: 'out',
     cycle: cycle._id,
     user: userId,
@@ -159,7 +284,25 @@ export async function payOut(gateway, { cycle, userId, service, note }) {
     phone: user.phone,
     service,
     note,
-  });
+  };
+  const session = await Payment.startSession();
+  let payment;
+  try {
+    await session.withTransaction(async () => {
+      await PayoutSlot.create([{ cycle: cycle._id, round, status: 'pending' }], { session });
+      [payment] = await Payment.create([{ ...fields, reference: randomUUID() }], { session });
+      await PayoutSlot.updateOne(
+        { cycle: cycle._id, round },
+        { $set: { payment: payment._id } },
+        { session },
+      );
+    });
+  } catch (error) {
+    if (error.code === 11000) throw new AppError(409, 'This payment is already paid or being processed');
+    throw error;
+  } finally {
+    await session.endSession();
+  }
   return send(gateway, payment);
 }
 

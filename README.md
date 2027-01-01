@@ -25,6 +25,8 @@ uploads are signed and limited to 50 MB each.
 
 MongoDB must be a replica set (MongoDB Atlas is supported) for atomic cycle replacement and safe savings withdrawal reservations.
 
+On startup, the backend migrates active payment records into unique month/turn reservation locks and removes the previous payment indexes. Historical duplicate pending or successful payments are preserved; their affected slots are blocked and logged for reconciliation rather than discarded.
+
 ## Run the mobile app
 
 In a second terminal, from the project root:
