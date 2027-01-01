@@ -240,7 +240,7 @@ function CycleAdmin({ cycle, reload, adminPlan, user, onUserChange }) {
       ))}
       {cycle.status === 'open' && (
         <>
-          <Button title="Start cycle" busy={busy} onPress={() => confirm('Start cycle', 'No one can join after this.',
+          <Button title="Start cycle" busy={busy} onPress={() => confirm('Start cycle', 'Members can still join until the first draw. After the first draw, the roster locks.',
             () => send(`${base}/start`, 'POST', { adminPlan }, (result) => {
               onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
             }))} />

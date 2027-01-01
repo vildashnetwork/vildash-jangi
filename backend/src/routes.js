@@ -215,16 +215,24 @@ export function createRouter(gateway) {
   r.post('/cycles/:id/join', async (req, res) => {
     const cycle = await findCycle(req.params.id);
     const current = await assertCurrentCycle(cycle);
-    if (cycle.status !== 'open') throw new AppError(409, 'This cycle is closed to new members');
+    if (!['open', 'active'].includes(cycle.status)) throw new AppError(409, 'This cycle is closed to new members');
     if (!req.user.plan) throw new AppError(409, 'Choose your name first');
+    const active = cycle.status === 'active';
+    if (active && (cycle.members.some((member) => member.position) || await Payment.exists({ cycle: cycle._id }))) {
+      throw new AppError(409, 'The first draw or payment has started, so the roster is locked. Ask the administrator about the next cycle.');
+    }
     const mine = cycle.members.find((m) => String(m.user) === String(req.user._id));
     const proposedMembers = cycle.members.map((member) => ({
       plan: String(member.user) === String(req.user._id) ? req.user.plan : member.plan,
     }));
     if (!mine) proposedMembers.push({ plan: req.user.plan });
-    const turns = projectedTurns(proposedMembers, cycle.amounts);
-    if (cycle.months && turns > cycle.months) {
-      throw new AppError(409, `This cycle has space for ${cycle.months} payout months; this name would require ${turns}.`);
+    if (active) {
+      cycle.turns = validateCycleStart(proposedMembers, cycle.amounts, cycle.months);
+    } else {
+      const turns = projectedTurns(proposedMembers, cycle.amounts);
+      if (cycle.months && turns > cycle.months) {
+        throw new AppError(409, `This cycle has space for ${cycle.months} payout months; this name would require ${turns}.`);
+      }
     }
     if (mine) mine.plan = req.user.plan;
     else cycle.members.push({ user: req.user._id, plan: req.user.plan });

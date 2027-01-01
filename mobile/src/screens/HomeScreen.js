@@ -106,6 +106,16 @@ function CycleCard({ cycle, user, reload }) {
         <Button outline title={`Switch to ${planName(user.plan).toLowerCase()}`} busy={busy} onPress={() => post('/join')} />
       )}
 
+      {cycle.status === 'active' && !me && !cycle.members.some((member) => member.position) && (
+        <>
+          <Muted>The roster is still open until the first draw. Join now to get your shuffle card.</Muted>
+          <Button title={`Join and get my shuffle card · ${planName(user.plan)}`} busy={busy} onPress={() => post('/join')} />
+        </>
+      )}
+      {cycle.status === 'active' && !me && cycle.members.some((member) => member.position) && (
+        <Muted>The first draw has started and the roster is locked. Contact the administrator about joining the next cycle.</Muted>
+      )}
+
       {me && cycle.status !== 'open' && (
         <>
           <Body>{planName(me.plan)} · paid {me.paidRounds} of {cycle.turns} rounds</Body>
