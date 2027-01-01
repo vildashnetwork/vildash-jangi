@@ -1,0 +1,65 @@
+import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+
+export const BASE_URL = process.env.EXPO_PUBLIC_API_URL || 'http://localhost:4000';
+
+let token = null;
+let onSignedOut = () => {};
+export const getToken = () => token;
+export const setSignOutHandler = (fn) => { onSignedOut = fn; };
+
+// SecureStore does not exist on web; there the session lasts until the tab reloads.
+export async function loadToken() {
+  if (Platform.OS !== 'web') token = await SecureStore.getItemAsync('token');
+  return token;
+}
+
+export async function saveToken(value) {
+  token = value;
+  if (Platform.OS === 'web') return;
+  if (value) await SecureStore.setItemAsync('token', value);
+  else await SecureStore.deleteItemAsync('token');
+}
+
+export async function api(path, { method = 'GET', body } = {}) {
+  let response;
+  try {
+    response = await fetch(`${BASE_URL}/api${path}`, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(token && { Authorization: `Bearer ${token}` }),
+      },
+      body: body && JSON.stringify(body),
+    });
+  } catch {
+    throw new Error('No connection to the server');
+  }
+  const data = await response.json().catch(() => ({}));
+  if (response.status === 401 && token) {
+    await saveToken(null);
+    onSignedOut();
+  }
+  if (!response.ok) throw new Error(data.message || 'Request failed');
+  return data;
+}
+
+export async function apiDownload(path) {
+  let response;
+  try {
+    response = await fetch(`${BASE_URL}/api${path}`, {
+      headers: token && { Authorization: `Bearer ${token}` },
+    });
+  } catch {
+    throw new Error('No connection to the server');
+  }
+  if (response.status === 401 && token) {
+    await saveToken(null);
+    onSignedOut();
+  }
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.message || 'Download failed');
+  }
+  return response.blob();
+}

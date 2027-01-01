@@ -1,0 +1,414 @@
+import { Router } from 'express';
+import rateLimit from 'express-rate-limit';
+import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
+import {
+  AppError, DEFAULT_AMOUNTS, countTurns, drawTurn, halvesPerTurn, normalizePhone,
+  payoutAmount, roundDueDate,
+} from './logic.js';
+import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
+import { payContribution, payOut, refresh, settle } from './payments.js';
+import { paymentCsv, paymentCsvHeader, reportDateRange } from './reports.js';
+import { contributeToFund, fundSnapshot, fundTotals, refreshFund, resolveFund, withdrawSavings } from './funds.js';
+import { isExpoPushToken, notifyUsers } from './notifications.js';
+import { createUploadSignature } from './cloudinaryUploads.js';
+
+const publicUser = (u) => ({
+  id: String(u._id), name: u.name, phone: u.phone, role: u.role, status: u.status, plan: u.plan || null,
+});
+
+const text = (value, min, max, label) => {
+  const s = typeof value === 'string' ? value.trim() : '';
+  if (s.length < min || s.length > max) throw new AppError(400, `${label} must be ${min} to ${max} characters`);
+  return s;
+};
+const oneOf = (value, list, label) => {
+  if (!list.includes(value)) throw new AppError(400, `Choose a valid ${label}`);
+  return value;
+};
+
+export async function getAmounts() {
+  const saved = await Setting.findById('amounts');
+  return saved?.value || { ...DEFAULT_AMOUNTS };
+}
+
+async function findCycle(id) {
+  const cycle = await Cycle.findById(id);
+  if (!cycle) throw new AppError(404, 'Cycle not found');
+  return cycle;
+}
+
+/** A cycle plus everything the screens need. Phone numbers stay private. */
+async function cycleView(cycle, viewer) {
+  const [users, payments] = await Promise.all([
+    User.find({ _id: { $in: cycle.members.map((m) => m.user) } }),
+    Payment.find({ cycle: cycle._id, status: { $ne: 'failed' } }),
+  ]);
+  const names = new Map(users.map((u) => [String(u._id), u.name]));
+  const members = cycle.members.map((m) => {
+    const id = String(m.user);
+    const mine = payments.filter((p) => String(p.user) === id);
+    return {
+      id,
+      name: names.get(id) || 'Member',
+      plan: m.plan,
+      position: m.position || null,
+      draws: m.draws,
+      locked: m.locked,
+      paidRounds: mine.filter((p) => p.direction === 'in' && p.status === 'success').length,
+      payoutStatus: mine.find((p) => p.direction === 'out')?.status || null,
+      payout: cycle.turns ? payoutAmount(m.plan, cycle.amounts, cycle.turns) : null,
+    };
+  });
+  const me = members.find((m) => m.id === String(viewer._id)) || null;
+  const nextRound = me && cycle.turns && me.paidRounds < cycle.turns ? me.paidRounds + 1 : null;
+  return {
+    id: String(cycle._id),
+    name: cycle.name,
+    frequency: cycle.frequency,
+    startDate: cycle.startDate,
+    status: cycle.status,
+    amounts: cycle.amounts,
+    turns: cycle.turns || null,
+    members,
+    me,
+    nextDue: nextRound && {
+      round: nextRound,
+      date: roundDueDate(cycle.startDate, cycle.frequency, nextRound),
+      amount: cycle.amounts[me.plan],
+    },
+  };
+}
+
+export function createRouter(gateway) {
+  const r = Router();
+  const limit = rateLimit({ windowMs: 15 * 60_000, limit: 20 });
+
+  r.get('/health', (_req, res) => res.json({ ok: true, payments: gateway.mock ? 'simulated' : 'live' }));
+
+  r.post('/auth/register', limit, async (req, res) => {
+    const name = text(req.body.name, 2, 80, 'Name');
+    const phone = normalizePhone(req.body.phone);
+    const password = text(req.body.password, 8, 100, 'Password');
+    if (await User.exists({ phone })) throw new AppError(409, 'This number already has an account');
+    const user = await User.create({ name, phone, passwordHash: await hashPassword(password) });
+
+    try {
+      await Setting.create({ _id: 'admin', value: user._id });
+      user.role = 'admin';
+      user.status = 'approved';
+      await user.save();
+    } catch (error) {
+      if (error.code !== 11000) throw error;
+    }
+    res.status(201).json({ token: signToken(user), user: publicUser(user) });
+  });
+
+  r.post('/auth/login', limit, async (req, res) => {
+    const phone = normalizePhone(req.body.phone);
+    const user = await User.findOne({ phone }).select('+passwordHash');
+    if (!user || !(await checkPassword(String(req.body.password || ''), user.passwordHash))) {
+      throw new AppError(401, 'Wrong number or password');
+    }
+    res.json({ token: signToken(user), user: publicUser(user) });
+  });
+
+  r.use(signedIn);
+  r.get('/me', (req, res) => res.json(publicUser(req.user)));
+
+  r.post('/notifications/token', async (req, res) => {
+    const token = text(req.body.token, 10, 220, 'Push token');
+    if (!isExpoPushToken(token)) throw new AppError(400, 'Invalid Expo push token');
+    await PushToken.findOneAndUpdate(
+      { token },
+      { user: req.user._id, token },
+      { upsert: true, new: true, setDefaultsOnInsert: true },
+    );
+    res.status(204).end();
+  });
+
+  r.delete('/notifications/token', async (req, res) => {
+    const token = text(req.body.token, 10, 220, 'Push token');
+    await PushToken.deleteOne({ user: req.user._id, token });
+    res.json({ ok: true });
+  });
+
+  r.use(approved);
+
+  r.get('/amounts', async (_req, res) => res.json(await getAmounts()));
+
+  r.get('/funds', async (req, res) => res.json(await fundSnapshot(req.user._id)));
+
+  r.post('/funds/:fund/contribute', limit, async (req, res) => {
+    const service = oneOf(req.body.service, ['MTN', 'ORANGE'], 'network');
+    res.json(await contributeToFund(gateway, {
+      user: req.user,
+      fund: req.params.fund,
+      amount: Number(req.body.amount),
+      phone: req.body.phone,
+      service,
+    }));
+  });
+
+  r.post('/funds/savings/withdraw', limit, async (req, res) => {
+    const service = oneOf(req.body.service, ['MTN', 'ORANGE'], 'network');
+    res.json(await withdrawSavings(gateway, {
+      user: req.user,
+      amount: Number(req.body.amount),
+      service,
+    }));
+  });
+
+  r.post('/funds/transactions/:id/refresh', async (req, res) => {
+    const transaction = await FundTransaction.findById(req.params.id);
+    if (!transaction || String(transaction.user) !== String(req.user._id)) {
+      throw new AppError(404, 'Fund transaction not found');
+    }
+    res.json(await refreshFund(gateway, transaction));
+  });
+
+  r.put('/me/plan', async (req, res) => {
+    req.user.plan = oneOf(req.body.plan, ['FULL', 'HALF'], 'name');
+    await req.user.save();
+    res.json(publicUser(req.user));
+  });
+
+  r.get('/cycles', async (req, res) => {
+    const cycles = await Cycle.find().sort({ createdAt: -1 }).limit(20);
+    res.json(await Promise.all(cycles.map((c) => cycleView(c, req.user))));
+  });
+
+  r.post('/cycles/:id/join', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    if (cycle.status !== 'open') throw new AppError(409, 'This cycle is closed to new members');
+    if (!req.user.plan) throw new AppError(409, 'Choose your name first');
+    const mine = cycle.members.find((m) => String(m.user) === String(req.user._id));
+    if (mine) mine.plan = req.user.plan;
+    else cycle.members.push({ user: req.user._id, plan: req.user.plan });
+    await cycle.save();
+    res.json(await cycleView(cycle, req.user));
+  });
+
+  r.post('/cycles/:id/draw', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    if (cycle.status !== 'active') throw new AppError(409, 'The draw opens when the cycle starts');
+    drawTurn(cycle.members, req.user._id, cycle.amounts, cycle.turns);
+    await cycle.save(); // fails if someone else drew at the same moment
+    res.json(await cycleView(cycle, req.user));
+  });
+
+  r.post('/cycles/:id/keep', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    const me = cycle.members.find((m) => String(m.user) === String(req.user._id));
+    if (!me?.position) throw new AppError(409, 'Draw a position first');
+    me.locked = true;
+    await cycle.save();
+    res.json(await cycleView(cycle, req.user));
+  });
+
+  r.post('/cycles/:id/pay', limit, async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    const service = oneOf(req.body.service, ['MTN', 'ORANGE'], 'network');
+    res.json(await payContribution(gateway, { cycle, user: req.user, phone: req.body.phone, service }));
+  });
+
+  r.get('/payments/mine', async (req, res) => {
+    res.json(await Payment.find({ user: req.user._id }).sort({ createdAt: -1 }).limit(100).populate('cycle', 'name'));
+  });
+
+  r.post('/payments/:id/refresh', async (req, res) => {
+    const payment = await Payment.findById(req.params.id);
+    if (!payment || (req.user.role !== 'admin' && String(payment.user) !== String(req.user._id))) {
+      throw new AppError(404, 'Payment not found');
+    }
+    res.json(await refresh(gateway, payment));
+  });
+
+  r.get('/messages', async (req, res) => {
+    const before = req.query.before ? { createdAt: { $lt: new Date(String(req.query.before)) } } : {};
+    const messages = await Message.find(before).sort({ createdAt: -1 }).limit(50).populate('sender', 'name');
+    res.json(messages.reverse());
+  });
+
+  r.post('/chat/uploads/signature', limit, async (req, res) => {
+    const resourceType = oneOf(req.body.resourceType, ['image', 'raw', 'video'], 'upload type');
+    const upload = createUploadSignature(req.user._id, resourceType);
+    await UploadPermit.create({
+      user: req.user._id,
+      publicId: upload.publicId,
+      resourceType,
+      expiresAt: new Date(Date.now() + 15 * 60_000),
+    });
+    res.json(upload);
+  });
+
+  r.get('/announcements', async (_req, res) => {
+    res.json(await Announcement.find().sort({ createdAt: -1 }).limit(20));
+  });
+
+  // ---------- Administrator ----------
+  const a = Router();
+  a.use(admin);
+
+  a.get('/summary', async (_req, res) => {
+    const [members, pending, activeCycles, sums, waiting] = await Promise.all([
+      User.countDocuments({ status: 'approved' }),
+      User.countDocuments({ status: 'pending' }),
+      Cycle.countDocuments({ status: 'active' }),
+      Payment.aggregate([{ $match: { status: 'success' } }, { $group: { _id: '$direction', total: { $sum: '$amount' } } }]),
+      Payment.countDocuments({ status: 'pending' }),
+    ]);
+    const total = (d) => sums.find((s) => s._id === d)?.total || 0;
+    res.json({ members, pending, activeCycles, collected: total('in'), paidOut: total('out'), waiting });
+  });
+
+  a.get('/funds', async (_req, res) => res.json(await fundTotals()));
+
+  a.get('/funds/transactions', async (_req, res) => {
+    res.json(await FundTransaction.find().sort({ createdAt: -1 }).limit(200).populate('user', 'name'));
+  });
+
+  a.post('/funds/transactions/:id/resolve', async (req, res) => {
+    const transaction = await FundTransaction.findById(req.params.id);
+    if (!transaction || transaction.status !== 'pending') {
+      throw new AppError(409, 'Only pending fund transactions can be resolved');
+    }
+    const status = oneOf(req.body.status, ['success', 'failed'], 'result');
+    const note = `Resolved by ${req.user.name}: ${text(req.body.note, 3, 200, 'Reason')}`;
+    res.json(await resolveFund(transaction, status, note));
+  });
+
+  a.get('/members', async (_req, res) => {
+    res.json((await User.find().sort({ createdAt: -1 })).map(publicUser));
+  });
+
+  a.post('/members/:id/status', async (req, res) => {
+    const status = oneOf(req.body.status, ['approved', 'suspended'], 'status');
+    const user = await User.findById(req.params.id);
+    if (!user) throw new AppError(404, 'Member not found');
+    if (user.role === 'admin') throw new AppError(409, 'The administrator cannot be suspended');
+    const wasApproved = user.status === 'approved';
+    user.status = status;
+    await user.save();
+    if (status === 'suspended') await PushToken.deleteMany({ user: user._id });
+    if (status === 'approved' && !wasApproved) {
+      await notifyUsers([user._id], {
+        title: 'Jangi access approved',
+        body: 'Your Vildash Network Jangi account is ready.',
+        data: { screen: 'Jangi' },
+      }).catch((error) => console.error('Member approval notification failed:', error.message));
+    }
+    res.json(publicUser(user));
+  });
+
+  // There is no email or SMS sender, so the administrator resets forgotten passwords.
+  a.post('/members/:id/password', async (req, res) => {
+    const user = await User.findById(req.params.id);
+    if (!user) throw new AppError(404, 'Member not found');
+    user.passwordHash = await hashPassword(text(req.body.password, 8, 100, 'Password'));
+    user.tokenVersion += 1;
+    await user.save();
+    res.json({ ok: true });
+  });
+
+  a.put('/amounts', async (req, res) => {
+    const value = { FULL: Number(req.body.FULL), HALF: Number(req.body.HALF) };
+    halvesPerTurn(value);
+    await Setting.findByIdAndUpdate('amounts', { value }, { upsert: true });
+    res.json(value);
+  });
+
+  a.post('/cycles', async (req, res) => {
+    const startDate = new Date(req.body.startDate);
+    if (Number.isNaN(startDate.getTime())) throw new AppError(400, 'Enter the start date as YYYY-MM-DD');
+    const cycle = await Cycle.create({
+      name: text(req.body.name, 2, 80, 'Cycle name'),
+      frequency: oneOf(req.body.frequency, ['daily', 'weekly', 'monthly'], 'frequency'),
+      startDate,
+      amounts: await getAmounts(),
+    });
+    res.status(201).json(await cycleView(cycle, req.user));
+  });
+
+  a.post('/cycles/:id/start', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    if (cycle.status !== 'open') throw new AppError(409, 'This cycle has already started');
+    const turns = countTurns(cycle.members, cycle.amounts);
+    if (turns < 2) throw new AppError(409, 'A cycle needs at least two turns');
+    cycle.turns = turns;
+    cycle.status = 'active';
+    await cycle.save();
+    res.json(await cycleView(cycle, req.user));
+  });
+
+  a.delete('/cycles/:id', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    if (await Payment.exists({ cycle: cycle._id })) throw new AppError(409, 'A cycle with payments cannot be deleted');
+    await cycle.deleteOne();
+    res.json({ ok: true });
+  });
+
+  // Give positions to members who have not drawn.
+  a.post('/cycles/:id/draw-rest', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    if (cycle.status !== 'active') throw new AppError(409, 'Start the cycle first');
+    for (const m of cycle.members.filter((x) => !x.position)) {
+      drawTurn(cycle.members, m.user, cycle.amounts, cycle.turns);
+    }
+    await cycle.save();
+    res.json(await cycleView(cycle, req.user));
+  });
+
+  a.post('/cycles/:id/payout', async (req, res) => {
+    const cycle = await findCycle(req.params.id);
+    const method = oneOf(req.body.method, ['mesomb', 'cash'], 'method');
+    const service = method === 'mesomb' ? oneOf(req.body.service, ['MTN', 'ORANGE'], 'network') : undefined;
+    res.json(await payOut(gateway, { cycle, userId: req.body.userId, method, service, note: req.body.note }));
+  });
+
+  a.get('/payments', async (_req, res) => {
+    res.json(await Payment.find().sort({ createdAt: -1 }).limit(200).populate('user', 'name').populate('cycle', 'name'));
+  });
+
+  a.get('/reports/transactions.csv', async (req, res) => {
+    const filter = reportDateRange(req.query.from, req.query.to);
+    const payments = await Payment.find(filter)
+      .sort({ createdAt: 1 })
+      .populate('user', 'name phone')
+      .populate('cycle', 'name');
+    const rows = payments.map(paymentCsv);
+    const csv = [paymentCsvHeader, ...rows].join('\r\n');
+    res
+      .status(200)
+      .type('text/csv')
+      .set('Content-Disposition', 'attachment; filename="vildash-jangi-transactions.csv"')
+      .send(`\uFEFF${csv}\r\n`);
+  });
+
+  // For a payment stuck on pending: check the MeSomb dashboard first, then record the truth.
+  a.post('/payments/:id/resolve', async (req, res) => {
+    const status = oneOf(req.body.status, ['success', 'failed'], 'result');
+    const payment = await Payment.findById(req.params.id);
+    if (!payment || payment.status !== 'pending') throw new AppError(409, 'Only pending payments can be resolved');
+    payment.note = `Resolved by ${req.user.name}: ${text(req.body.note, 3, 200, 'Reason')}`;
+    await payment.save();
+    await settle(payment, { status });
+    res.json(await Payment.findById(payment._id));
+  });
+
+  a.post('/announcements', async (req, res) => {
+    const announcement = await Announcement.create({
+      title: text(req.body.title, 2, 120, 'Title'),
+      body: text(req.body.body, 2, 2000, 'Message'),
+    });
+    const members = await User.distinct('_id', { status: 'approved' });
+    await notifyUsers(members, {
+      title: announcement.title,
+      body: announcement.body.slice(0, 160),
+      data: { screen: 'Jangi' },
+    }).catch((error) => console.error('Announcement notification failed:', error.message));
+    res.status(201).json(announcement);
+  });
+
+  r.use('/admin', a);
+  return r;
+}

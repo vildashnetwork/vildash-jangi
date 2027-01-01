@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  assertWithdrawable, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, paymentOutcome, payoutAmount, roundDueDate,
+} from '../src/logic.js';
+import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
+
+const amounts = DEFAULT_AMOUNTS;
+const roster = (full, half) => [
+  ...Array.from({ length: full }, (_, i) => ({ user: `f${i}`, plan: 'FULL' })),
+  ...Array.from({ length: half }, (_, i) => ({ user: `h${i}`, plan: 'HALF' })),
+];
+
+test('turns and payouts balance: money in equals money out', () => {
+  assert.deepEqual(amounts, { FULL: 2000, HALF: 100 });
+  const k = halvesPerTurn(amounts);
+  const members = roster(3, k * 2);
+  const turns = countTurns(members, amounts);
+  const moneyIn = members.reduce((sum, m) => sum + amounts[m.plan] * turns, 0);
+  const moneyOut = members.reduce((sum, m) => sum + payoutAmount(m.plan, amounts, turns), 0);
+  assert.equal(turns, 5);
+  assert.equal(moneyIn, moneyOut);
+});
+
+test('rejects amounts or rosters that cannot be shared fairly', () => {
+  assert.throws(() => halvesPerTurn({ FULL: 2000, HALF: 300 }));
+  assert.throws(() => halvesPerTurn({ FULL: 1000, HALF: 1000 }));
+  assert.throws(() => countTurns(roster(2, 3), amounts));
+});
+
+test('500 random draws with reshuffles always fill every turn exactly', () => {
+  for (let run = 0; run < 500; run += 1) {
+    const members = roster(run % 5, 20 * (1 + (run % 4)));
+    const turns = countTurns(members, amounts);
+    const order = [...members].sort(() => Math.random() - 0.5);
+    for (const m of order) {
+      drawTurn(members, m.user, amounts, turns);
+      if (Math.random() < 0.5 && openTurns(members, m.user, amounts, turns).some((t) => t !== m.position)) {
+        drawTurn(members, m.user, amounts, turns);
+      }
+    }
+    for (let t = 1; t <= turns; t += 1) {
+      const sum = members.filter((m) => m.position === t).reduce((s, m) => s + amounts[m.plan], 0);
+      assert.equal(sum, amounts.FULL, `run ${run}, turn ${t}`);
+    }
+  }
+});
+
+test('only one reshuffle is allowed', () => {
+  const members = roster(4, 0);
+  drawTurn(members, 'f0', amounts, 4);
+  drawTurn(members, 'f0', amounts, 4);
+  assert.throws(() => drawTurn(members, 'f0', amounts, 4));
+});
+
+test('monthly due dates clamp to the end of short months', () => {
+  assert.equal(roundDueDate('2027-01-31', 'monthly', 2).toISOString().slice(0, 10), '2027-02-28');
+  assert.equal(roundDueDate('2027-01-01', 'weekly', 3).toISOString().slice(0, 10), '2027-01-15');
+});
+
+test('phone numbers and payment replies', () => {
+  assert.equal(normalizePhone('+237 6 70 00 00 00'), '670000000');
+  assert.throws(() => normalizePhone('12345'));
+  assert.equal(paymentOutcome('SUCCESS'), 'success');
+  assert.equal(paymentOutcome('FAILED'), 'failed');
+  assert.equal(paymentOutcome(undefined), 'pending');
+});
+
+test('report date filters include both complete UTC days and reject invalid ranges', () => {
+  const range = reportDateRange('2027-01-01', '2027-01-31').createdAt;
+  assert.equal(range.$gte.toISOString(), '2027-01-01T00:00:00.000Z');
+  assert.equal(range.$lt.toISOString(), '2027-02-01T00:00:00.000Z');
+  assert.throws(() => reportDateRange('2027-02-01', '2027-01-01'));
+  assert.throws(() => reportDateRange('2027-02-30', '2027-03-01'));
+});
+
+test('CSV report escapes quotes and neutralizes spreadsheet formulas', () => {
+  assert.equal(csvCell('=1+1'), '"\'=1+1"');
+  assert.equal(csvCell('A "quoted" name'), '"A ""quoted"" name"');
+  assert.match(paymentCsv({
+    reference: 'ref',
+    createdAt: new Date('2027-01-01T00:00:00.000Z'),
+    user: { name: '=2+2', phone: '670000000' },
+    cycle: { name: 'January Jangi' },
+    direction: 'in',
+    status: 'success',
+    amount: 2000,
+  }), /"'=2\+2"/);
+});
+
+test('automatic savings withdrawals include pending reserves in available balance', () => {
+  assert.doesNotThrow(() => assertWithdrawable(5000, 1000, 4000));
+  assert.throws(() => assertWithdrawable(5000, 1000, 4001), /available savings/);
+  assert.throws(() => assertWithdrawable(5000, 0, 0), /whole number/);
+  assert.throws(() => assertWithdrawable(5000, 0, 12.5), /whole number/);
+});

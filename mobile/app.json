@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "Vildash Network Jangi",
+    "slug": "vildash-network-jangi",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "userInterfaceStyle": "light",
+    "scheme": "vildash-jangi",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.vildashnetwork.jangi"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-sharing",
+      "expo-notifications",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow Vildash Network Jangi to record voice messages."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow Vildash Network Jangi to attach photos to group chat."
+        }
+      ]
+    ]
+  }
+}

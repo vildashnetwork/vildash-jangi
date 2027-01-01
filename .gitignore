@@ -1,0 +1,7 @@
+**/node_modules/
+backend/.env
+mobile/.env
+mobile/.expo/
+mobile/dist/
+mobile/.expo-export-check/
+*.log

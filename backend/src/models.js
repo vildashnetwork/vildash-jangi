@@ -1,0 +1,116 @@
+import mongoose from 'mongoose';
+
+const { Schema, model } = mongoose;
+const ref = (name) => ({ type: Schema.Types.ObjectId, ref: name, required: true });
+const plan = { type: String, enum: ['FULL', 'HALF'] };
+const amounts = { FULL: Number, HALF: Number };
+
+export const User = model('User', new Schema({
+  name: { type: String, required: true, trim: true },
+  phone: { type: String, required: true, unique: true },
+  passwordHash: { type: String, required: true, select: false },
+  role: { type: String, enum: ['admin', 'member'], default: 'member' },
+  status: { type: String, enum: ['pending', 'approved', 'suspended'], default: 'pending' },
+  plan,
+  tokenVersion: { type: Number, default: 0 },
+}, { timestamps: true }));
+
+// _id "admin" records the first administrator; _id "amounts" holds the two prices.
+export const Setting = model('Setting', new Schema({ _id: String, value: Schema.Types.Mixed }));
+
+export const Cycle = model('Cycle', new Schema({
+  name: { type: String, required: true, trim: true },
+  frequency: { type: String, enum: ['daily', 'weekly', 'monthly'], default: 'weekly' },
+  startDate: { type: Date, required: true },
+  status: { type: String, enum: ['open', 'active', 'completed'], default: 'open' },
+  amounts, // copied at creation so later price changes never alter a running cycle
+  turns: Number,
+  members: [{
+    _id: false,
+    user: ref('User'),
+    plan: { ...plan, required: true },
+    position: Number,
+    draws: { type: Number, default: 0 },
+    locked: { type: Boolean, default: false },
+  }],
+}, { timestamps: true, optimisticConcurrency: true }));
+
+// Money in ("in") and money out ("out").
+const paymentSchema = new Schema({
+  direction: { type: String, enum: ['in', 'out'], required: true },
+  cycle: ref('Cycle'),
+  user: ref('User'),
+  round: { type: Number, required: true },
+  amount: { type: Number, required: true },
+  phone: String,
+  service: { type: String, enum: ['MTN', 'ORANGE', 'CASH'] },
+  reference: { type: String, required: true, unique: true },
+  gatewayId: String,
+  status: { type: String, enum: ['pending', 'success', 'failed'], default: 'pending' },
+  note: String,
+}, { timestamps: true });
+
+// The database itself refuses a second live payment for the same member and round.
+paymentSchema.index(
+  { direction: 1, cycle: 1, user: 1, round: 1 },
+  { unique: true, partialFilterExpression: { status: { $in: ['pending', 'success'] } } },
+);
+export const Payment = model('Payment', paymentSchema);
+
+const fund = { type: String, enum: ['savings', 'assistance'], required: true };
+
+export const FundAccount = model('FundAccount', new Schema({
+  owner: { type: Schema.Types.ObjectId, ref: 'User', default: null },
+  fund,
+  balance: { type: Number, min: 0, default: 0 },
+  reserved: { type: Number, min: 0, default: 0 },
+}, { timestamps: true, optimisticConcurrency: true }));
+FundAccount.schema.index({ owner: 1, fund: 1 }, { unique: true });
+
+const fundTransactionSchema = new Schema({
+  user: ref('User'),
+  fund,
+  direction: { type: String, enum: ['in', 'out'], required: true },
+  amount: { type: Number, min: 1, required: true },
+  phone: { type: String, required: true },
+  service: { type: String, enum: ['MTN', 'ORANGE'], required: true },
+  reference: { type: String, required: true, unique: true },
+  gatewayId: String,
+  status: { type: String, enum: ['pending', 'success', 'failed'], default: 'pending' },
+  note: String,
+}, { timestamps: true });
+fundTransactionSchema.index(
+  { user: 1, fund: 1, direction: 1 },
+  { unique: true, partialFilterExpression: { status: 'pending' } },
+);
+export const FundTransaction = model('FundTransaction', fundTransactionSchema);
+
+const messageSchema = new Schema({
+  sender: ref('User'),
+  kind: { type: String, enum: ['text', 'image', 'file', 'voice'], default: 'text' },
+  text: { type: String, default: '', maxlength: 2000 },
+  publicId: String,
+  attachmentUrl: String,
+  fileName: { type: String, maxlength: 160 },
+  mimeType: { type: String, maxlength: 120 },
+  sizeBytes: { type: Number, min: 1, max: 10 * 1024 * 1024 },
+}, { timestamps: true });
+messageSchema.index({ publicId: 1 }, { unique: true, sparse: true });
+export const Message = model('Message', messageSchema);
+
+export const Announcement = model('Announcement', new Schema({
+  title: { type: String, required: true, maxlength: 120 },
+  body: { type: String, required: true, maxlength: 2000 },
+}, { timestamps: true }));
+
+export const PushToken = model('PushToken', new Schema({
+  user: ref('User'),
+  token: { type: String, required: true, unique: true },
+}, { timestamps: true }));
+
+export const UploadPermit = model('UploadPermit', new Schema({
+  user: ref('User'),
+  publicId: { type: String, required: true, unique: true },
+  resourceType: { type: String, enum: ['image', 'raw', 'video'], required: true },
+  expiresAt: { type: Date, required: true, expires: 0 },
+}, { timestamps: true }));
