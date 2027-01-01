@@ -2,7 +2,7 @@ import { AppError } from './logic.js';
 
 const columns = [
   'Reference', 'Created at', 'Member', 'Phone', 'Direction', 'Status',
-  'Payment network', 'Cycle', 'Round', 'Contribution FCFA', 'MeSomb fee FCFA',
+  'Payment network', 'Cycle', 'Contribution month(s)', 'Contribution FCFA', 'MeSomb fee FCFA',
   'Late days', 'Late fine FCFA', 'Total amount FCFA', 'Note',
 ];
 
