@@ -2,8 +2,9 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
 import {
-  AppError, assertCycleJoinable, contributionQuote, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone,
-  parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
+  AppError, assertCycleJoinable, contributionQuote, contributionRounds, currentCycleRound,
+  DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, paidContributionCount,
+  paidContributionRounds, parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from './logic.js';
 import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
@@ -81,7 +82,7 @@ async function cycleView(cycle, viewer, currentCycleId) {
       position: m.position || null,
       draws: m.draws,
       locked: m.locked,
-      paidRounds: mine.filter((p) => p.direction === 'in' && p.status === 'success').length,
+      paidRounds: paidContributionRounds(mine, id).size,
       payoutStatus: mine.find((p) => p.direction === 'out')?.status || null,
       payout: cycle.months ? payoutAmount(m.plan, cycle.amounts, cycle.months) : null,
     };
@@ -103,7 +104,32 @@ async function cycleView(cycle, viewer, currentCycleId) {
   const payoutIntervalMonths = cycle.payoutIntervalMonths
     || (rosterReady ? cycle.months / actualTurns : estimatedPayoutIntervalMonths);
   const me = members.find((m) => m.id === String(viewer._id)) || null;
-  const nextRound = me && cycle.months && me.paidRounds < cycle.months ? me.paidRounds + 1 : null;
+  const myPayments = me ? payments.filter((payment) =>
+    String(payment.user) === me.id && payment.direction === 'in') : [];
+  const paidRounds = paidContributionRounds(myPayments, me?.id);
+  const pendingRounds = new Set(myPayments
+    .filter((payment) => payment.status === 'pending')
+    .flatMap(contributionRounds));
+  const currentRound = cycle.months
+    ? currentCycleRound(cycle.startMonth || cycle.startDate.toISOString().slice(0, 7), cycle.months)
+    : null;
+  const monthlyContributions = me && cycle.months
+    ? Array.from({ length: cycle.months }, (_, index) => {
+      const round = index + 1;
+      const dueDate = roundDueDate(cycle.startDate, cycle.frequency, round);
+      return {
+        round,
+        month: `${dueDate.getUTCFullYear()}-${String(dueDate.getUTCMonth() + 1).padStart(2, '0')}`,
+        date: dueDate,
+        ...(paidRounds.has(round)
+          ? { status: 'paid' }
+          : pendingRounds.has(round)
+            ? { status: 'pending' }
+            : { ...contributionQuote(cycle.amounts[me.plan], dueDate), status: 'unpaid' }),
+      };
+    })
+    : [];
+  const nextRound = monthlyContributions.find((contribution) => contribution.status === 'unpaid')?.round || null;
   const dueDate = nextRound ? roundDueDate(cycle.startDate, cycle.frequency, nextRound) : null;
   const quote = nextRound ? contributionQuote(cycle.amounts[me.plan], dueDate) : null;
   for (const member of members) {
@@ -114,10 +140,7 @@ async function cycleView(cycle, viewer, currentCycleId) {
       ? roundDueDate(cycle.startDate, cycle.frequency, member.payoutAfterMonth)
       : null;
     if (member.payoutAfterMonth) {
-      const collected = payments.filter((payment) =>
-        payment.direction === 'in'
-        && payment.status === 'success'
-        && payment.round <= member.payoutAfterMonth).length;
+      const collected = paidContributionCount(payments, member.payoutAfterMonth);
       const expected = members.length * member.payoutAfterMonth;
       const earlierMembers = cycle.members.filter((candidate) =>
         candidate.position && candidate.position < member.position).length;
@@ -151,6 +174,8 @@ async function cycleView(cycle, viewer, currentCycleId) {
     turns: cycle.turns || null,
     members,
     me,
+    currentRound,
+    monthlyContributions,
     nextDue: nextRound && {
       round: nextRound,
       date: dueDate,
@@ -309,7 +334,9 @@ export function createRouter(gateway) {
     const cycle = await findCycle(req.params.id);
     await assertCurrentCycle(cycle);
     const service = oneOf(req.body.service, ['MTN', 'ORANGE'], 'network');
-    res.json(await payContribution(gateway, { cycle, user: req.user, phone: req.body.phone, service }));
+    res.json(await payContribution(gateway, {
+      cycle, user: req.user, phone: req.body.phone, service, rounds: req.body.rounds,
+    }));
   });
 
   r.get('/payments/mine', async (req, res) => {

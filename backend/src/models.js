@@ -46,6 +46,18 @@ const paymentSchema = new Schema({
   cycle: ref('Cycle'),
   user: ref('User'),
   round: { type: Number, required: true },
+  rounds: { type: [Number], default: undefined },
+  monthlyBreakdown: [{
+    _id: false,
+    round: Number,
+    month: String,
+    dueDate: Date,
+    contributionAmount: Number,
+    serviceFee: Number,
+    lateDays: Number,
+    lateFee: Number,
+    total: Number,
+  }],
   amount: { type: Number, required: true },
   contributionAmount: { type: Number, min: 0 },
   serviceFee: { type: Number, min: 0, default: 0 },
@@ -63,6 +75,16 @@ const paymentSchema = new Schema({
 paymentSchema.index(
   { direction: 1, cycle: 1, user: 1, round: 1 },
   { unique: true, partialFilterExpression: { status: { $in: ['pending', 'success'] } } },
+);
+paymentSchema.index(
+  { direction: 1, cycle: 1, user: 1, rounds: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      rounds: { $exists: true },
+      status: { $in: ['pending', 'success'] },
+    },
+  },
 );
 export const Payment = model('Payment', paymentSchema);
 

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  assertCycleJoinable, assertWithdrawable, contributionQuote, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, lateDaysPastDue, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
+  assertCycleJoinable, assertWithdrawable, contributionQuote, contributionRounds, countMonthsInclusive, countTurns, currentCycleRound, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, lateDaysPastDue, normalizePhone, openTurns, paidContributionCount, paidContributionRounds, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateContributionRounds, validateCycleStart,
 } from '../src/logic.js';
 import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
 
@@ -58,6 +58,29 @@ test('payout turns are spaced evenly across the selected cycle months', () => {
   assert.throws(() => validateCycleStart(roster(1, 0), amounts, 12), /at least two members/);
   assert.throws(() => validateCycleStart(roster(1, 2), amounts, 12), /Half names must be a multiple/);
   assert.throws(() => validateCycleStart(roster(5, 0), amounts, 12), /cannot be split evenly/);
+});
+
+test('selected contribution months are unique and batch payment tracking counts every month once', () => {
+  assert.deepEqual(validateContributionRounds([4, 2], 12), [2, 4]);
+  assert.throws(() => validateContributionRounds([2, 2], 12), /only be selected once/);
+  assert.throws(() => validateContributionRounds([13], 12), /outside this cycle/);
+  assert.throws(() => validateContributionRounds([], 12), /Select one or more/);
+  const payments = [
+    { user: 'alice', direction: 'in', status: 'success', round: 1, rounds: [1, 2] },
+    { user: 'alice', direction: 'in', status: 'success', round: 1, rounds: [2] },
+    { user: 'bob', direction: 'in', status: 'success', round: 1 },
+    { user: 'bob', direction: 'in', status: 'pending', round: 2 },
+  ];
+  assert.deepEqual([...paidContributionRounds(payments, 'alice')].sort(), [1, 2]);
+  assert.equal(paidContributionCount(payments, 2), 3);
+  assert.deepEqual(contributionRounds({ round: 3 }), [3]);
+});
+
+test('current contribution month follows the Cameroon calendar and stays within the cycle', () => {
+  assert.equal(currentCycleRound('2027-01', 12, new Date('2027-01-01T00:00:00.000Z')), 1);
+  assert.equal(currentCycleRound('2027-01', 12, new Date('2027-01-31T23:30:00.000Z')), 2);
+  assert.equal(currentCycleRound('2027-01', 12, new Date('2026-12-31T00:00:00.000Z')), null);
+  assert.equal(currentCycleRound('2027-01', 12, new Date('2028-03-01T00:00:00.000Z')), null);
 });
 
 test('members can join an active cycle only before its first draw or payment', () => {

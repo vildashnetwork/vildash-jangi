@@ -69,43 +69,137 @@ function TurnSeats({ cycle, me }) {
   );
 }
 
-function DrawTicket({ cycle, me }) {
+function DrawTicket({ cycle, me, onDraw, reload }) {
   const palette = useThemeColors();
-  const flip = useRef(new Animated.Value(me.position ? 1 : 0)).current;
-  const previous = useRef(me.position);
+  const spin = useRef(new Animated.Value(0)).current;
+  const reveal = useRef(new Animated.Value(0)).current;
+  const [spinning, setSpinning] = useState(false);
+  const [resultPosition, setResultPosition] = useState(me.position || null);
+  const [busy, run] = useAction();
 
   useEffect(() => {
-    if (me.position && previous.current !== me.position) {
-      flip.setValue(0);
-      Animated.timing(flip, { toValue: 1, duration: 720, easing: Easing.inOut(Easing.cubic), useNativeDriver: true }).start();
-    } else if (!me.position) {
-      flip.setValue(0);
-    }
-    previous.current = me.position;
-  }, [flip, me.position]);
+    if (!spinning) setResultPosition(me.position || null);
+  }, [me.position, spinning]);
 
-  const face = (from, to, background) => ({
-    position: 'absolute', width: '100%', height: 180, borderRadius: 24,
-    alignItems: 'center', justifyContent: 'center', gap: 4,
-    backgroundColor: background, backfaceVisibility: 'hidden',
-    transform: [{ perspective: 900 }, { rotateY: flip.interpolate({ inputRange: [0, 1], outputRange: [from, to] }) }],
+  const rotation = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const flip = reveal.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+  const turns = Math.max(1, cycle.turns || 1);
+  const cardCount = Math.min(turns, 8);
+  const cards = Array.from({ length: cardCount }, (_, index) => {
+    const position = turns > cardCount
+      ? Math.round((index * (turns - 1)) / (cardCount - 1)) + 1
+      : index + 1;
+    const angle = (2 * Math.PI * index) / cardCount - Math.PI / 2;
+    return {
+      position,
+      left: 140 + Math.cos(angle) * 92 - 34,
+      top: 108 + Math.sin(angle) * 54 - 40,
+      tilt: `${Math.round(Math.cos(angle) * 22)}deg`,
+    };
   });
-  const onAccent = { color: palette.accentForeground };
+
+  const shuffle = () => run(async () => {
+    setSpinning(true);
+    reveal.setValue(0);
+    spin.setValue(0);
+    const carousel = Animated.loop(Animated.timing(spin, {
+      toValue: 1,
+      duration: 760,
+      easing: Easing.linear,
+      useNativeDriver: true,
+    }));
+    carousel.start();
+    try {
+      const updated = await onDraw();
+      const position = updated.me.position;
+      carousel.stop();
+      spin.stopAnimation();
+      setResultPosition(position);
+      Animated.timing(reveal, {
+        toValue: 1,
+        duration: 650,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: true,
+      }).start();
+      await reload();
+    } finally {
+      carousel.stop();
+      setSpinning(false);
+    }
+  });
 
   return (
-    <View style={{ height: 180 }}>
-      <Animated.View style={[face('0deg', '180deg', palette.accentWash), { borderWidth: 2, borderStyle: 'dashed', borderColor: palette.accent }]}>
-        <IconDot name="shuffle" size={52} color={palette.accentForeground} background={palette.accent} />
-        <Heading>Your Jangi draw</Heading>
-        <Muted>Draw to reveal your payout turn</Muted>
+    <View style={{ alignItems: 'center', gap: 8 }}>
+      <View style={{ width: 280, height: 216, alignItems: 'center', justifyContent: 'center' }}>
+        <Animated.View
+          style={{
+            position: 'absolute',
+            width: 280,
+            height: 216,
+            transform: [{ perspective: 900 }, { rotateZ: rotation }],
+          }}
+        >
+          {cards.map((card, index) => (
+            <View
+              key={`${card.position}-${index}`}
+              style={{
+                position: 'absolute',
+                left: card.left,
+                top: card.top,
+                width: 68,
+                height: 80,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: palette.line,
+                backgroundColor: palette.surface,
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 2,
+                transform: [{ perspective: 600 }, { rotateY: card.tilt }],
+              }}
+            >
+              <Muted>TURN</Muted>
+              <Body style={{ fontSize: 23, fontWeight: '900', color: palette.accent }}>{card.position}</Body>
+            </View>
+          ))}
+        </Animated.View>
+        <Animated.View
+          style={{
+            width: 112,
+            height: 108,
+            borderRadius: 22,
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            backgroundColor: palette.accent,
+            transform: [{ perspective: 900 }, { rotateY: flip }],
+          }}
+        >
+          {resultPosition ? (
+            <>
+              <Muted style={{ color: palette.accentForeground }}>YOUR TURN</Muted>
+              <Animated.Text style={{ color: palette.accentForeground, fontSize: 52, lineHeight: 58, fontWeight: '900' }}>
+                {resultPosition}
+              </Animated.Text>
+            </>
+          ) : (
+            <>
+              <IconDot name={spinning ? 'sync' : 'shuffle'} size={42} color={palette.accent} background={palette.accentForeground} />
+              <Body style={{ color: palette.accentForeground, fontWeight: '800' }}>
+                {spinning ? 'Shuffling' : 'Your card'}
+              </Body>
+            </>
+          )}
+        </Animated.View>
       </Animated.View>
-      <Animated.View style={face('180deg', '360deg', palette.accent)}>
-        <Muted style={{ ...onAccent, fontWeight: '700' }}>Your payout turn</Muted>
-        <Animated.Text style={{ ...onAccent, fontSize: 72, lineHeight: 82, fontWeight: '900' }}>
-          {me.position || '—'}
-        </Animated.Text>
-        <Muted style={onAccent}>of {cycle.turns} payout turns</Muted>
-      </Animated.View>
+      <Muted>{resultPosition ? `Turn ${resultPosition} of ${cycle.turns} · your result is saved` : 'Spin the cards to reveal your payout turn.'}</Muted>
+      {(!me.position || !me.locked) && (
+        <Button
+          title={spinning ? 'Shuffling cards…' : me.position ? 'Shuffle again' : 'Shuffle and draw my turn'}
+          busy={busy}
+          onPress={shuffle}
+        />
+      )}
     </View>
   );
 }
@@ -115,31 +209,78 @@ function CycleCard({ cycle, user, reload }) {
   const [phone, setPhone] = useState(user.phone);
   const [service, setService] = useState('MTN');
   const [showMembers, setShowMembers] = useState(false);
+  const [selectedRounds, setSelectedRounds] = useState([]);
   const [busy, run] = useAction();
-  const { me, nextDue } = cycle;
+  const { me } = cycle;
+  const monthlyContributions = cycle.monthlyContributions || [];
   const drawStarted = cycle.members.some((m) => m.position);
   const open = cycle.status === 'open';
   const active = cycle.status === 'active';
+
+  useEffect(() => {
+    const selectable = new Set(monthlyContributions
+      .filter((contribution) => contribution.status === 'unpaid')
+      .map((contribution) => contribution.round));
+    setSelectedRounds((current) => {
+      const retained = current.filter((round) => selectable.has(round));
+      if (retained.length) return retained;
+      const preferred = monthlyContributions.find((contribution) =>
+        contribution.round === cycle.currentRound && selectable.has(contribution.round));
+      const firstAvailable = monthlyContributions.find((contribution) =>
+        selectable.has(contribution.round));
+      const initial = preferred || firstAvailable;
+      return initial ? [initial.round] : [];
+    });
+  }, [cycle.id, cycle.currentRound, monthlyContributions]);
 
   const post = (path, body) => run(async () => {
     await api(`/cycles/${cycle.id}${path}`, { method: 'POST', body });
     await reload();
   });
 
-  const paymentBreakdown = nextDue && [
-    `Jangi name: ${money(nextDue.amount)}`,
-    `MeSomb charge: ${money(nextDue.serviceFee)} (100 FCFA per 1,000)`,
-    `Late fine: ${money(nextDue.lateFee)} (${nextDue.lateDays} day${nextDue.lateDays === 1 ? '' : 's'})`,
-    `Total to pay: ${money(nextDue.total)}`,
-  ].join('\n');
-  const pay = () => confirm('Confirm payment', `${paymentBreakdown}\n\n${phone} (${service})`, () => run(async () => {
-    const payment = await api(`/cycles/${cycle.id}/pay`, { method: 'POST', body: { phone, service } });
-    notify(
-      payment.status === 'success' ? 'Payment received' : payment.status === 'failed' ? 'Payment failed' : 'Payment pending',
-      payment.status === 'pending' ? 'Approve the request on your phone. Do not pay twice.' : `Round ${payment.round}`,
-    );
-    await reload();
-  }));
+  const selectedContributions = monthlyContributions.filter((contribution) =>
+    selectedRounds.includes(contribution.round) && contribution.status === 'unpaid');
+  const paymentTotals = selectedContributions.reduce((totals, contribution) => ({
+    contribution: totals.contribution + contribution.amount,
+    serviceFee: totals.serviceFee + contribution.serviceFee,
+    lateFee: totals.lateFee + contribution.lateFee,
+    total: totals.total + contribution.total,
+  }), { contribution: 0, serviceFee: 0, lateFee: 0, total: 0 });
+  const toggleMonth = (round) => setSelectedRounds((current) =>
+    current.includes(round)
+      ? current.filter((selected) => selected !== round)
+      : [...current, round].sort((a, b) => a - b));
+  const pay = () => {
+    if (!selectedContributions.length) return;
+    const selectedMonths = selectedContributions.map((contribution) => monthLabel(contribution.month)).join(', ');
+    const details = [
+      `Months: ${selectedMonths}`,
+      `Jangi contributions: ${money(paymentTotals.contribution)}`,
+      `MeSomb charges: ${money(paymentTotals.serviceFee)}`,
+      `Late fines: ${money(paymentTotals.lateFee)}`,
+      `Total: ${money(paymentTotals.total)}`,
+      '',
+      `One payment request for ${phone} (${service}).`,
+    ].join('\n');
+    confirm(`Confirm ${selectedContributions.length} month${selectedContributions.length === 1 ? '' : 's'}`, details, () => run(async () => {
+      const payment = await api(`/cycles/${cycle.id}/pay`, {
+        method: 'POST',
+        body: { phone, service, rounds: selectedContributions.map((contribution) => contribution.round) },
+      });
+      const paidMonths = (payment.rounds || [payment.round])
+        .map((round) => monthlyContributions.find((contribution) => contribution.round === round)?.month)
+        .filter(Boolean)
+        .map(monthLabel)
+        .join(', ');
+      notify(
+        payment.status === 'success' ? 'Payment received' : payment.status === 'failed' ? 'Payment failed' : 'Payment pending',
+        payment.status === 'pending'
+          ? 'Approve this single request on your phone. Selected months are locked while it is pending.'
+          : `Months: ${paidMonths}`,
+      );
+      await reload();
+    }));
+  };
 
   const schedule = cycle.endMonth
     ? `${monthLabel(cycle.startMonth)} to ${monthLabel(cycle.endMonth)}`
@@ -222,13 +363,16 @@ function CycleCard({ cycle, user, reload }) {
 
       {active && me && (
         <>
-          <DrawTicket cycle={cycle} me={me} />
-          {!me.position && <Button title="Shuffle and draw my turn" busy={busy} onPress={() => post('/draw')} />}
+          <DrawTicket
+            cycle={cycle}
+            me={me}
+            onDraw={() => api(`/cycles/${cycle.id}/draw`, { method: 'POST' })}
+            reload={reload}
+          />
           {me.position && !me.locked && (
             <>
               <Muted>Keep turn {me.position}, or use your one final reshuffle.</Muted>
               <Button title={`Keep turn ${me.position}`} busy={busy} onPress={() => post('/keep')} />
-              {me.draws < 2 && <Button outline title="Shuffle again" busy={busy} onPress={() => post('/draw')} />}
             </>
           )}
           {me.locked && (
@@ -240,26 +384,88 @@ function CycleCard({ cycle, user, reload }) {
         </>
       )}
 
-      {active && nextDue && (
+      {active && me && monthlyContributions.length > 0 && (
         <View style={panel}>
-          <View style={between}>
-            <View style={{ flex: 1, gap: 2 }}>
-              <Muted>Round {nextDue.round} · due by the 27th ({dueDay(nextDue.date)})</Muted>
-              <Title>{money(nextDue.total)}</Title>
-            </View>
-            <IconDot name="wallet" size={44} color={palette.accent} background={palette.accentWash} />
-          </View>
           <View style={{ gap: 4 }}>
-            <Muted>Jangi contribution: {money(nextDue.amount)}</Muted>
-            <Muted>MeSomb charge (100 per 1,000): {money(nextDue.serviceFee)}</Muted>
-            <Muted>
-              Late fine: {money(nextDue.lateFee)} · {nextDue.lateDays} late day{nextDue.lateDays === 1 ? '' : 's'} at 100/day
-            </Muted>
-            <Muted>After the 27th, a further 100 FCFA fine accrues for each day until this round is paid.</Muted>
+            <Heading>Monthly contributions</Heading>
+            <Muted>Select one or more unpaid months. A month can only be paid once; pending months stay locked until confirmed.</Muted>
           </View>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            {monthlyContributions.map((contribution) => {
+              const selected = selectedRounds.includes(contribution.round);
+              const isCurrent = contribution.round === cycle.currentRound;
+              const locked = contribution.status !== 'unpaid';
+              const baseAmount = contribution.amount ?? cycle.amounts[me.plan];
+              return (
+                <Pressable
+                  key={contribution.round}
+                  accessibilityRole="checkbox"
+                  accessibilityLabel={`${monthLabel(contribution.month)}, ${contribution.status}${isCurrent ? ', current month' : ''}`}
+                  accessibilityState={{ checked: selected, disabled: locked }}
+                  disabled={locked}
+                  onPress={() => toggleMonth(contribution.round)}
+                  style={{
+                    flexGrow: 1,
+                    flexBasis: '30%',
+                    minWidth: 96,
+                    padding: 10,
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: contribution.status === 'paid' ? palette.success
+                      : contribution.status === 'pending' ? palette.warning
+                        : selected ? palette.accent : palette.line,
+                    backgroundColor: selected ? palette.accentWash : palette.background,
+                    gap: 5,
+                    opacity: locked ? 0.78 : 1,
+                  }}
+                >
+                  <View style={between}>
+                    <Body style={{ fontWeight: '800' }}>{monthLabel(contribution.month)}</Body>
+                    <Ionicons
+                      name={contribution.status === 'paid' ? 'checkmark-circle' : contribution.status === 'pending' ? 'time-outline' : selected ? 'checkmark-circle' : 'ellipse-outline'}
+                      size={17}
+                      color={contribution.status === 'paid' ? palette.success : contribution.status === 'pending' ? palette.warning : palette.accent}
+                    />
+                  </View>
+                  {isCurrent && <Muted>Current month</Muted>}
+                  <Muted>{contribution.status === 'paid' ? 'Paid' : contribution.status === 'pending' ? 'Processing' : `Due ${dueDay(contribution.date)}`}</Muted>
+                  <Body style={{ fontWeight: '700' }}>
+                    {contribution.status === 'unpaid' ? money(contribution.total) : money(baseAmount)}
+                  </Body>
+                </Pressable>
+              );
+            })}
+          </View>
+          {selectedContributions.length > 0 ? (
+            <View style={{ gap: 6, paddingTop: 4 }}>
+              <Muted>{selectedContributions.length} month{selectedContributions.length === 1 ? '' : 's'} selected</Muted>
+              <View style={between}>
+                <Muted>Jangi contributions</Muted>
+                <Body>{money(paymentTotals.contribution)}</Body>
+              </View>
+              <View style={between}>
+                <Muted>MeSomb charges</Muted>
+                <Body>{money(paymentTotals.serviceFee)}</Body>
+              </View>
+              <View style={between}>
+                <Muted>Late fines</Muted>
+                <Body>{money(paymentTotals.lateFee)}</Body>
+              </View>
+              <View style={{ ...between, paddingTop: 8, borderTopWidth: 1, borderColor: palette.line }}>
+                <Body style={{ fontWeight: '800' }}>Total to pay</Body>
+                <Title>{money(paymentTotals.total)}</Title>
+              </View>
+            </View>
+          ) : <Muted>Select an unpaid month to see the total.</Muted>}
           <Choice options={[['MTN', 'MTN MoMo'], ['ORANGE', 'Orange Money']]} value={service} onChange={setService} />
           <Field label="Paying number" value={phone} onChangeText={setPhone} keyboardType="phone-pad" />
-          <Button title={`Pay total ${money(nextDue.total)}`} busy={busy} onPress={pay} />
+          {selectedContributions.length > 0 && (
+            <Button
+              title={`Pay ${selectedContributions.length === 1 ? 'selected month' : `${selectedContributions.length} selected months`} · ${money(paymentTotals.total)}`}
+              busy={busy}
+              onPress={pay}
+            />
+          )}
         </View>
       )}
 
@@ -337,7 +543,7 @@ export default function HomeScreen({ user }) {
                     <IconDot name={paid ? 'arrow-up' : 'arrow-down'} color={paid ? palette.accent : palette.success} background={palette.accentWash} />
                     <View style={{ flex: 1, gap: 2 }}>
                       <Body style={{ fontWeight: '700' }}>{paid ? 'Paid' : 'Collected'} {money(p.amount)}</Body>
-                      <Muted>{p.cycle?.name}, round {p.round}</Muted>
+                      <Muted>{p.cycle?.name}, {paid ? `month${(p.rounds?.length || 1) === 1 ? '' : 's'} ${(p.rounds || [p.round]).join(', ')}` : `payout turn ${p.round}`}</Muted>
                       <Muted>{day(p.createdAt)}</Muted>
                     </View>
                     <Badge status={p.status} />

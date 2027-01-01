@@ -431,7 +431,11 @@ function Payments({ data, reload }) {
             <Badge status={payment.status} />
           </View>
           <Text style={{ color: palette.ink, fontSize: 22, fontWeight: '800' }}>{money(payment.amount)}</Text>
-          <Muted>{payment.cycle?.name || 'Jangi cycle'} · Round {payment.round} · {payment.service}</Muted>
+          <Muted>
+            {payment.cycle?.name || 'Jangi cycle'} · {payment.direction === 'in'
+              ? `Month${(payment.rounds?.length || 1) === 1 ? '' : 's'} ${(payment.rounds || [payment.round]).join(', ')}`
+              : `Payout turn ${payment.round}`} · {payment.service}
+          </Muted>
           <Muted>{day(payment.createdAt)} · Ref: {payment.reference}</Muted>
           {!!payment.note && <Muted>{payment.note}</Muted>}
           {payment.status === 'pending' && (

@@ -41,7 +41,7 @@ export function paymentCsv(payment) {
     payment.status,
     payment.service,
     payment.cycle?.name,
-    payment.round,
+    payment.rounds?.join('; ') || payment.round,
     payment.contributionAmount ?? (payment.direction === 'in' ? payment.amount : ''),
     payment.serviceFee || 0,
     payment.lateDays || 0,

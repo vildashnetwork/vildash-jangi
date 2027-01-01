@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { AppError, contributionQuote, normalizePhone, payoutAmount, roundDueDate, validateCycleStart } from './logic.js';
+import {
+  AppError, contributionQuote, normalizePhone, paidContributionCount, payoutAmount,
+  roundDueDate, validateContributionRounds, validateCycleStart,
+} from './logic.js';
 import { Cycle, Payment, User } from './models.js';
 
 async function reserve(fields) {
@@ -53,30 +56,58 @@ export async function refresh(gateway, payment) {
   return Payment.findById(payment._id);
 }
 
-/** Member pays their oldest unpaid round. The amount always comes from the server. */
-export async function payContribution(gateway, { cycle, user, phone, service }) {
+/** A member may pay one or more distinct monthly contributions in one checkout. */
+export async function payContribution(gateway, { cycle, user, phone, service, rounds }) {
   if (cycle.status !== 'active') throw new AppError(409, 'Payments open when the cycle starts');
   const me = cycle.members.find((m) => String(m.user) === String(user._id));
   if (!me) throw new AppError(403, 'You are not in this cycle');
   const { turns } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
   if (turns !== cycle.turns) throw new AppError(409, 'The payout roster changed; ask the administrator to confirm the cycle before paying.');
-  const done = await Payment.find({ cycle: cycle._id, user: user._id, direction: 'in', status: 'success' });
-  const paid = new Set(done.map((p) => p.round));
-  let round = 1;
-  while (paid.has(round)) round += 1;
-  if (round > cycle.months) throw new AppError(409, 'You have paid every monthly contribution');
-  const dueDate = roundDueDate(cycle.startDate, cycle.frequency, round);
-  const quote = contributionQuote(cycle.amounts[me.plan], dueDate);
+  const selectedRounds = validateContributionRounds(rounds, cycle.months);
+  const existing = await Payment.find({
+    cycle: cycle._id,
+    user: user._id,
+    direction: 'in',
+    status: { $in: ['pending', 'success'] },
+    $or: [{ round: { $in: selectedRounds } }, { rounds: { $in: selectedRounds } }],
+  }, 'round rounds');
+  if (existing.length) {
+    const unavailable = new Set(existing.flatMap((payment) =>
+      (Array.isArray(payment.rounds) && payment.rounds.length ? payment.rounds : [payment.round])));
+    const overlap = selectedRounds.filter((round) => unavailable.has(round));
+    throw new AppError(409, `Month${overlap.length === 1 ? '' : 's'} ${overlap.join(', ')} already paid or being processed.`);
+  }
+  const asOf = new Date();
+  const monthlyBreakdown = selectedRounds.map((round) => {
+    const dueDate = roundDueDate(cycle.startDate, cycle.frequency, round);
+    const quote = contributionQuote(cycle.amounts[me.plan], dueDate, asOf);
+    return {
+      round,
+      month: `${dueDate.getUTCFullYear()}-${String(dueDate.getUTCMonth() + 1).padStart(2, '0')}`,
+      dueDate,
+      contributionAmount: quote.amount,
+      serviceFee: quote.serviceFee,
+      lateDays: quote.lateDays,
+      lateFee: quote.lateFee,
+      total: quote.total,
+    };
+  });
+  const contributionAmount = monthlyBreakdown.reduce((sum, item) => sum + item.contributionAmount, 0);
+  const serviceFee = monthlyBreakdown.reduce((sum, item) => sum + item.serviceFee, 0);
+  const lateDays = monthlyBreakdown.reduce((sum, item) => sum + item.lateDays, 0);
+  const lateFee = monthlyBreakdown.reduce((sum, item) => sum + item.lateFee, 0);
   const payment = await reserve({
     direction: 'in',
     cycle: cycle._id,
     user: user._id,
-    round,
-    amount: quote.total,
-    contributionAmount: quote.amount,
-    serviceFee: quote.serviceFee,
-    lateDays: quote.lateDays,
-    lateFee: quote.lateFee,
+    round: selectedRounds[0],
+    rounds: selectedRounds,
+    monthlyBreakdown,
+    amount: contributionAmount + serviceFee + lateFee,
+    contributionAmount,
+    serviceFee,
+    lateDays,
+    lateFee,
     phone: normalizePhone(phone),
     service,
   });
@@ -100,9 +131,10 @@ export async function payOut(gateway, { cycle, userId, method, service, note }) 
   });
   if (earlierPaid < earlier.length) throw new AppError(409, 'Pay the earlier turns first');
   const payoutMonth = round * payoutIntervalMonths;
-  const collected = await Payment.countDocuments({
+  const contributions = await Payment.find({
     cycle: cycle._id, direction: 'in', status: 'success', round: { $lte: payoutMonth },
-  });
+  }, 'user round rounds direction status');
+  const collected = paidContributionCount(contributions, payoutMonth);
   const expected = cycle.members.length * payoutMonth;
   if (collected < expected) {
     throw new AppError(409, `Payout turn ${round} opens after month ${payoutMonth}; still missing ${expected - collected} monthly contribution(s).`);

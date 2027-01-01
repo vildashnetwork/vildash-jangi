@@ -80,6 +80,59 @@ export function validateCycleStart(members, amounts, months) {
   return { turns, payoutIntervalMonths: months / turns };
 }
 
+export function validateContributionRounds(rounds, months) {
+  if (!Array.isArray(rounds) || rounds.length === 0 || !Number.isInteger(months) || months < 1) {
+    throw new AppError(400, 'Select one or more contribution months');
+  }
+  if (rounds.some((round) => !Number.isInteger(round) || round < 1 || round > months)) {
+    throw new AppError(400, 'One or more selected months are outside this cycle');
+  }
+  if (new Set(rounds).size !== rounds.length) {
+    throw new AppError(400, 'A contribution month can only be selected once');
+  }
+  return [...rounds].sort((a, b) => a - b);
+}
+
+export function contributionRounds(payment) {
+  return Array.isArray(payment.rounds) && payment.rounds.length
+    ? [...new Set(payment.rounds)]
+    : [payment.round];
+}
+
+export function paidContributionRounds(payments, userId) {
+  const rounds = new Set();
+  for (const payment of payments) {
+    if (payment.direction !== 'in' || payment.status !== 'success') continue;
+    if (userId && String(payment.user) !== String(userId)) continue;
+    contributionRounds(payment).forEach((round) => rounds.add(round));
+  }
+  return rounds;
+}
+
+export function paidContributionCount(payments, throughRound) {
+  const paid = new Set();
+  for (const payment of payments) {
+    if (payment.direction !== 'in' || payment.status !== 'success') continue;
+    for (const round of contributionRounds(payment)) {
+      if (round <= throughRound) paid.add(`${payment.user}:${round}`);
+    }
+  }
+  return paid.size;
+}
+
+export function currentCycleRound(startMonth, months, now = new Date()) {
+  if (!Number.isInteger(months) || months < 1) return null;
+  const start = parseCalendarMonth(startMonth);
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Douala',
+    year: 'numeric',
+    month: '2-digit',
+  }).formatToParts(now);
+  const values = Object.fromEntries(parts.map(({ type, value }) => [type, value]));
+  const current = (Number(values.year) - start.year) * 12 + Number(values.month) - start.month + 1;
+  return current >= 1 && current <= months ? current : null;
+}
+
 export function assertCycleJoinable(status, members, hasPayments) {
   if (!['open', 'active'].includes(status)) throw new AppError(409, 'This cycle is closed to new members');
   if (status === 'active' && (hasPayments || members.some((member) => member.position))) {
