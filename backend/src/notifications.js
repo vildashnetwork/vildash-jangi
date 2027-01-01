@@ -31,11 +31,18 @@ export async function sendPush(tokens, { title, body, data }, fetcher = fetch) {
   return invalid;
 }
 
-export async function notifyUsers(userIds, payload) {
+export async function notifyUsers(userIds, payload, suppressedUserIds = []) {
   if (!userIds.length) return;
-  const tokens = await PushToken.distinct('token', { user: { $in: userIds } });
+  const suppressed = new Set(suppressedUserIds.map(String));
+  const recipients = userIds.filter((id) => !suppressed.has(String(id)));
+  if (!recipients.length) return;
+  const isChatAlert = ['Chat', 'ChatCall'].includes(payload.data?.screen);
+  const tokens = await PushToken.distinct('token', {
+    user: { $in: recipients },
+    ...(isChatAlert ? { $or: [{ chatEnabled: true }, { chatEnabled: { $exists: false } }] } : {}),
+  });
   const invalid = await sendPush(tokens, payload);
   if (invalid.length) {
-    await PushToken.deleteMany({ token: { $in: invalid }, user: { $in: userIds } });
+    await PushToken.deleteMany({ token: { $in: invalid }, user: { $in: recipients } });
   }
 }

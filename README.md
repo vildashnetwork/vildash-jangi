@@ -19,6 +19,9 @@ intended administrator has registered.
 Chat photo and video uploads require `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
 and `CLOUDINARY_API_SECRET` in `backend\.env`. The secret stays on the backend;
 uploads are signed and limited to 50 MB each.
+Optional group video calling uses LiveKit. Set `LIVEKIT_URL`, `LIVEKIT_API_KEY`,
+and `LIVEKIT_API_SECRET` in `backend\.env`; without all three, call controls stay
+unavailable. Keep the API secret on the backend.
 
     npm test
     npm run dev
@@ -42,6 +45,9 @@ can use `http://10.0.2.2:4000`; `localhost` on a physical phone points to the ph
 Push notifications require an EAS project ID and a physical-device development or
 production build; configure EAS in `mobile` with `npx eas-cli build:configure` before
 testing them. The generated EAS project ID must be present in `app.json`.
+LiveKit calls also need a custom native development or production build (Expo Go
+does not include the WebRTC native module). The web client can see and join call
+sessions but uses the installed Android/iOS app for camera and microphone media.
 
 ## How it works
 1. The first account to register becomes the administrator.
@@ -53,7 +59,7 @@ testing them. The generated EAS project ID must be present in `app.json`.
 7. Members select one or more unpaid cycle months and see each month’s status and the combined contribution, MeSomb charge, late fine, and total before paying. Multiple selected months are sent as one payment request. A paid or pending month cannot be charged again; the backend also enforces this rule. Monthly contributions are due by the 27th. The MeSomb charge is calculated at 100 FCFA per 1,000 FCFA of contribution; a 100 FCFA daily late fine starts on the 28th and accrues until that month is paid.
 8. Members pay each month by MTN MoMo or Orange Money through MeSomb.
 9. After the required contributions arrive, the administrator sends each payout by MeSomb to the member’s registered MTN or Orange number. Cash payouts are not supported.
-10. Approved members can use the live group chat with presence, read receipts, replies, reactions, polls, deletion controls, shared-media browsing, and photos/videos.
+10. Approved members can use the live group chat with presence, per-person read receipts, replies, reactions, polls, member summaries, shared-media browsing, safe link previews, and photos/videos. Administrators can set the shared chat theme and background; members can manage chat push alerts.
 11. Administrators can export transaction CSV reports for a selected date range.
 12. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
 13. Push notifications are sent for approvals, announcements, and new group messages; group announcements are also available from the in-app notifications bell. Light/dark appearance is saved on the device.
@@ -69,4 +75,5 @@ Each member's total cycle contributions match their scheduled payout; MeSomb cha
 - Check the legal rules that apply to collecting and holding members' money in Cameroon.
 
 ## Not included yet
-Google sign-in, live calls, assistance payouts, app icon.
+Google sign-in, assistance payouts, app icon. Live video calling requires the
+optional LiveKit environment values and a native development/production build.

@@ -8,6 +8,7 @@ const amounts = { FULL: Number, HALF: Number };
 export const User = model('User', new Schema({
   name: { type: String, required: true, trim: true },
   phone: { type: String, required: true, unique: true },
+  picture: { type: String, default: null },
   passwordHash: { type: String, required: true, select: false },
   role: { type: String, enum: ['admin', 'member'], default: 'member' },
   status: { type: String, enum: ['pending', 'approved', 'suspended'], default: 'pending' },
@@ -126,20 +127,27 @@ const messageSchema = new Schema({
   sender: ref('User'),
   kind: { type: String, enum: ['text', 'image', 'file', 'voice'], default: 'text' },
   text: { type: String, default: '', maxlength: 2000 },
-  type: { type: String, enum: ['message', 'poll'], default: 'message' },
+  type: { type: String, enum: ['message', 'text', 'poll'], default: 'text' },
   media: [{
     _id: false,
     mediaUrl: { type: String, required: true },
     mediaType: { type: String, enum: ['image', 'video'], required: true },
     publicId: { type: String, required: true },
     sizeBytes: { type: Number, min: 1, max: 50 * 1024 * 1024, required: true },
+    thumbnailUrl: String,
   }],
   replyTo: { type: Schema.Types.ObjectId, ref: 'Message' },
   poll: Schema.Types.Mixed,
   reactions: { type: Schema.Types.Mixed, default: {} },
   readBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  readReceipts: [{
+    _id: false,
+    memberId: ref('User'),
+    readAt: { type: Date, required: true },
+  }],
   deletedFor: [{ type: Schema.Types.ObjectId, ref: 'User' }],
   deletedAt: Date,
+  deletedBy: { type: Schema.Types.ObjectId, ref: 'User' },
   publicId: String,
   attachmentUrl: String,
   fileName: { type: String, maxlength: 160 },
@@ -164,6 +172,7 @@ export const Announcement = model('Announcement', new Schema({
 export const PushToken = model('PushToken', new Schema({
   user: ref('User'),
   token: { type: String, required: true, unique: true },
+  chatEnabled: { type: Boolean, default: true },
 }, { timestamps: true }));
 
 export const UploadPermit = model('UploadPermit', new Schema({

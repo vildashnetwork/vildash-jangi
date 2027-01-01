@@ -11,8 +11,10 @@ import { broadcastChatAppearance, chatMessageView, getChatAppearance } from './c
 import { payContribution, payOut, refresh, settle } from './payments.js';
 import { paymentCsv, paymentCsvHeader, reportDateRange } from './reports.js';
 import { contributeToFund, fundSnapshot, fundTotals, refreshFund, resolveFund, withdrawSavings } from './funds.js';
-import { isExpoPushToken, notifyUsers } from './notifications.js';
+import { isExpoPushToken, notifyUsers, sendPush } from './notifications.js';
 import { createUploadSignature } from './cloudinaryUploads.js';
+import { getLinkPreview, LinkPreviewError } from './chatLinkPreview.js';
+import { createLiveKitParticipantToken } from './livekitToken.js';
 
 const publicUser = (u) => ({
   id: String(u._id), name: u.name, phone: u.phone, role: u.role, status: u.status, plan: u.plan || null,
@@ -186,7 +188,7 @@ async function cycleView(cycle, viewer, currentCycleId) {
   };
 }
 
-export function createRouter(gateway) {
+export function createRouter(gateway, { chatCallSessions } = {}) {
   const r = Router();
   const limit = rateLimit({ windowMs: 15 * 60_000, limit: 20 });
 
@@ -240,6 +242,29 @@ export function createRouter(gateway) {
   });
 
   r.use(approved);
+
+  r.get('/notifications/chat', async (req, res) => {
+    const tokens = await PushToken.find({ user: req.user._id }).select('chatEnabled').lean();
+    res.json({ enabled: tokens.every((token) => token.chatEnabled !== false) });
+  });
+
+  r.put('/notifications/chat', async (req, res) => {
+    if (typeof req.body.enabled !== 'boolean') throw new AppError(400, 'Choose whether chat notifications are enabled');
+    await PushToken.updateMany({ user: req.user._id }, { $set: { chatEnabled: req.body.enabled } });
+    res.json({ enabled: req.body.enabled });
+  });
+
+  r.post('/notifications/chat/test', limit, async (req, res) => {
+    const tokens = await PushToken.distinct('token', { user: req.user._id, chatEnabled: { $ne: false } });
+    if (!tokens.length) throw new AppError(409, 'Register a device for notifications and enable chat alerts first');
+    const invalid = await sendPush(tokens, {
+      title: 'Vildash Jangi chat',
+      body: 'Your chat notifications are working.',
+      data: { screen: 'Chat' },
+    });
+    if (invalid.length) await PushToken.deleteMany({ user: req.user._id, token: { $in: invalid } });
+    res.json({ sent: tokens.length - invalid.length });
+  });
 
   r.get('/amounts', async (_req, res) => res.json(await getAmounts()));
 
@@ -380,8 +405,8 @@ export function createRouter(gateway) {
     const rows = await Message.find(filter)
       .sort({ createdAt: -1, _id: -1 })
       .limit(41)
-      .populate('sender', 'name')
-      .populate({ path: 'replyTo', select: 'text sender media deletedAt', populate: { path: 'sender', select: 'name' } });
+      .populate('sender', 'name picture')
+      .populate({ path: 'replyTo', select: 'text sender media deletedAt', populate: { path: 'sender', select: 'name picture' } });
     const hasMore = rows.length > 40;
     const page = rows.slice(0, 40);
     const messages = await Promise.all(page.reverse().map(chatMessageView));
@@ -396,23 +421,107 @@ export function createRouter(gateway) {
   });
 
   r.get('/chat/members', async (_req, res) => {
-    const users = await User.find({ status: 'approved' }).select('name lastSeenAt').sort({ name: 1 });
+    const users = await User.find({ status: 'approved' }).select('name picture lastSeenAt').sort({ name: 1 });
     res.json({ members: users.map((user) => ({
-      id: String(user._id), name: user.name, lastSeenAt: user.lastSeenAt || null,
+      id: String(user._id), name: user.name, picture: user.picture || null, lastSeenAt: user.lastSeenAt || null,
     })) });
   });
 
   r.get('/chat/media', async (req, res) => {
-    const rows = await Message.find({
+    let before = null;
+    if (req.query.before) {
+      try { before = JSON.parse(Buffer.from(String(req.query.before), 'base64url').toString('utf8')); }
+      catch { throw new AppError(400, 'Invalid media cursor'); }
+      if (!before?.date || !before?.id || !Number.isFinite(new Date(before.date).getTime())) {
+        throw new AppError(400, 'Invalid media cursor');
+      }
+    }
+    const filter = {
       'media.0': { $exists: true },
       deletedAt: null,
       deletedFor: { $ne: req.user._id },
-    }).sort({ createdAt: -1 }).limit(200).populate('sender', 'name');
+    };
+    if (before) filter.$or = [
+      { createdAt: { $lt: new Date(before.date) } },
+      { createdAt: new Date(before.date), _id: { $lt: before.id } },
+    ];
+    const rows = await Message.find(filter).sort({ createdAt: -1, _id: -1 })
+      .limit(61).populate('sender', 'name picture');
+    const hasMore = rows.length > 60;
+    const page = rows.slice(0, 60);
+    const oldest = page[page.length - 1];
     res.json({
-      media: rows.flatMap((message) => message.media.map((asset) => ({
-        ...asset.toObject(), member: { id: String(message.sender._id), name: message.sender.name },
+      media: page.flatMap((message) => message.media.map((asset) => ({
+        ...asset.toObject(), member: {
+          id: String(message.sender._id), name: message.sender.name, picture: message.sender.picture || null,
+        },
         createdAt: message.createdAt,
       }))),
+      hasMore,
+      nextCursor: hasMore && oldest
+        ? Buffer.from(JSON.stringify({ date: oldest.createdAt.toISOString(), id: String(oldest._id) })).toString('base64url')
+        : null,
+    });
+  });
+
+  r.get('/chat/members/:memberId/jangi-summary', async (req, res) => {
+    if (!/^[a-f\d]{24}$/i.test(req.params.memberId)) throw new AppError(400, 'Invalid member');
+    const member = await User.findOne({ _id: req.params.memberId, status: 'approved' }).select('name picture lastSeenAt');
+    if (!member) throw new AppError(404, 'Jangi member not found');
+    const [current, savings] = await Promise.all([
+      getCurrentCycle(),
+      FundAccount.findOne({ owner: member._id, fund: 'savings' }).select('balance'),
+    ]);
+    const isParticipant = Boolean(current?.members.some((item) => String(item.user) === String(member._id)));
+    const currentMember = current?.members.find((item) => String(item.user) === String(member._id));
+    const canSeePrivateDetails = String(member._id) === String(req.user._id) || req.user.role === 'admin';
+    const currentView = current && isParticipant
+      ? await cycleView(current, member, current._id)
+      : null;
+    const payouts = current && isParticipant && canSeePrivateDetails
+      ? await Payment.find({ cycle: current._id, user: member._id, direction: 'out', status: { $ne: 'failed' } })
+        .sort({ round: 1 }).lean()
+      : null;
+    res.json({
+      member: {
+        id: String(member._id), name: member.name, picture: member.picture || null,
+        lastSeenAt: member.lastSeenAt || null,
+      },
+      cycle: current ? {
+        id: String(current._id),
+        name: current.name,
+        status: current.status,
+        startDate: current.startDate,
+        endDate: current.endDate || null,
+        durationMonths: current.months || null,
+      } : null,
+      isParticipant,
+      draw: currentMember?.position ? {
+        position: currentMember.position,
+        draws: currentMember.draws || 0,
+        finalized: Boolean(currentMember.locked),
+      } : null,
+      visibility: {
+        contributions: canSeePrivateDetails,
+        payouts: canSeePrivateDetails,
+        savings: canSeePrivateDetails,
+      },
+      contributions: canSeePrivateDetails ? currentView?.monthlyContributions.map((item) => ({
+        month: item.month,
+        expectedAmount: item.amount,
+        serviceFee: item.serviceFee,
+        lateFee: item.lateFee,
+        status: item.status,
+        dueDate: item.date,
+      })) || [] : null,
+      payouts: payouts?.map((payment) => ({
+        position: payment.round,
+        amount: payment.amount,
+        status: payment.status,
+        scheduledDate: current ? roundDueDate(current.startDate, current.frequency, payment.round) : null,
+        disbursedAt: payment.updatedAt || null,
+      })) ?? null,
+      savings: canSeePrivateDetails ? { balance: savings?.balance || 0 } : null,
     });
   });
 
@@ -422,6 +531,26 @@ export function createRouter(gateway) {
     if (req.user.role !== 'admin') throw new AppError(403, 'Administrators only');
     const preset = oneOf(req.body.preset, ['classic', 'lagoon', 'violet', 'sunset'], 'appearance preset');
     const backgroundImage = req.body.backgroundImage == null ? null : text(req.body.backgroundImage, 1, 2000, 'Background image URL');
+    const previous = await ChatAppearance.findById('group').select('backgroundImage');
+    if (backgroundImage && backgroundImage !== previous?.backgroundImage) {
+      let parsed;
+      try { parsed = new URL(backgroundImage); } catch { throw new AppError(400, 'Invalid background image URL'); }
+      const cloudName = process.env.CLOUDINARY_CLOUD_NAME;
+      const prefix = `/${cloudName}/image/upload/`;
+      if (!cloudName || parsed.protocol !== 'https:' || parsed.hostname !== 'res.cloudinary.com'
+        || !parsed.pathname.startsWith(prefix)) {
+        throw new AppError(400, 'Chat backgrounds must be uploaded to the configured Cloudinary account');
+      }
+      const publicId = parsed.pathname.slice(prefix.length).replace(/^v\d+\//, '').replace(/\.[^/.]+$/, '');
+      const permit = await UploadPermit.findOne({
+        user: req.user._id,
+        publicId,
+        resourceType: 'image',
+        expiresAt: { $gt: new Date() },
+      });
+      if (!permit) throw new AppError(403, 'Upload a new background image before selecting it');
+      await UploadPermit.deleteOne({ _id: permit._id });
+    }
     const saved = await ChatAppearance.findOneAndUpdate(
       { _id: 'group' }, { preset, backgroundImage }, { upsert: true, new: true, runValidators: true },
     );
@@ -432,10 +561,28 @@ export function createRouter(gateway) {
 
   r.post('/chat/link-preview', limit, async (req, res) => {
     const url = text(req.body.url, 8, 2048, 'URL');
-    let parsed;
-    try { parsed = new URL(url); } catch { throw new AppError(400, 'Invalid URL'); }
-    if (!['http:', 'https:'].includes(parsed.protocol)) throw new AppError(400, 'Only web links are supported');
-    res.json({ preview: null });
+    try { res.json({ preview: await getLinkPreview(url) }); }
+    catch (error) {
+      if (error instanceof LinkPreviewError) throw new AppError(error.statusCode, error.message);
+      throw new AppError(502, 'The link preview could not be loaded');
+    }
+  });
+
+  r.post('/chat/calls/token', limit, async (req, res) => {
+    if (!chatCallSessions || !process.env.LIVEKIT_URL || !process.env.LIVEKIT_API_KEY || !process.env.LIVEKIT_API_SECRET) {
+      throw new AppError(503, 'Group video calls are not configured');
+    }
+    const roomName = text(req.body.roomName, 1, 120, 'Call room');
+    const call = chatCallSessions.getForMember(roomName, String(req.user._id));
+    if (!call) throw new AppError(403, 'Join the active Jangi call before requesting a video token');
+    const token = await createLiveKitParticipantToken({
+      apiKey: process.env.LIVEKIT_API_KEY,
+      apiSecret: process.env.LIVEKIT_API_SECRET,
+      roomName,
+      memberId: String(req.user._id),
+      memberName: req.user.name,
+    });
+    res.json({ url: process.env.LIVEKIT_URL, token, roomName });
   });
 
   r.post('/chat/uploads/signature', limit, async (req, res) => {

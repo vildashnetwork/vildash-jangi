@@ -1,14 +1,18 @@
 import { useHeaderHeight } from '@react-navigation/elements';
+import { useIsFocused } from '@react-navigation/native';
 import { useEffect, useRef, useState } from 'react';
 import {
-  ActivityIndicator, FlatList, Image, KeyboardAvoidingView, Linking, Modal, Platform,
-  Pressable, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, AppState, Dimensions, FlatList, Image, ImageBackground, KeyboardAvoidingView, Linking, Modal, Platform,
+  Pressable, ScrollView, StyleSheet, Text, TextInput, View,
 } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
+import * as FileSystem from 'expo-file-system/legacy';
+import { VideoView, useVideoPlayer } from 'expo-video';
 import { io } from 'socket.io-client';
 import { BASE_URL, api, getToken } from '../api';
 import { useThemeColors } from '../theme';
+import ChatVideoCallRoom from '../components/ChatVideoCallRoom';
 
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const PRESETS = [
@@ -32,13 +36,19 @@ const dateLabel = (value) => {
 };
 const timeLabel = (value) => new Date(value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
 
+function VideoMedia({ url, style }) {
+  const player = useVideoPlayer(url);
+  return <VideoView player={player} style={style} nativeControls contentFit="contain" />;
+}
+
 function LinkPreview({ url, palette, onOpen }) {
   const [preview, setPreview] = useState(null);
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     let active = true;
     api('/chat/link-preview', { method: 'POST', body: { url } })
       .then(({ preview: result }) => { if (active) setPreview(result); })
-      .catch(() => {});
+      .catch(() => { if (active) setUnavailable(true); });
     return () => { active = false; };
   }, [url]);
   let host = url;
@@ -48,7 +58,7 @@ function LinkPreview({ url, palette, onOpen }) {
       {preview?.image ? <Image source={{ uri: preview.image }} style={styles.linkImage} resizeMode="cover" /> : null}
       <View style={{ padding: 9, gap: 3 }}>
         <Text style={{ color: palette.accent, fontSize: 11, fontWeight: '700' }}>{preview?.siteName || host}</Text>
-        <Text numberOfLines={2} style={{ color: palette.ink, fontWeight: '700' }}>{preview?.title || 'Open shared link'}</Text>
+        <Text numberOfLines={2} style={{ color: palette.ink, fontWeight: '700' }}>{preview?.title || (unavailable ? 'Preview unavailable · open link' : 'Open shared link')}</Text>
         {!!preview?.description && <Text numberOfLines={2} style={{ color: palette.muted, fontSize: 11 }}>{preview.description}</Text>}
       </View>
     </Pressable>
@@ -57,15 +67,19 @@ function LinkPreview({ url, palette, onOpen }) {
 
 export default function ChatScreen({ user }) {
   const palette = useThemeColors();
+  const isFocused = useIsFocused();
   const headerHeight = useHeaderHeight();
   const listRef = useRef(null);
   const socket = useRef(null);
+  const focused = useRef(isFocused);
+  const nearBottom = useRef(true);
   const currentUserId = uid(user?.id || user?._id);
   const [messages, setMessages] = useState([]);
   const [members, setMembers] = useState([]);
   const [onlineMembers, setOnlineMembers] = useState([]);
   const [typingMembers, setTypingMembers] = useState([]);
   const [text, setText] = useState('');
+  const [mentionSearch, setMentionSearch] = useState(null);
   const [connection, setConnection] = useState('connecting');
   const [loading, setLoading] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
@@ -81,6 +95,21 @@ export default function ChatScreen({ user }) {
   const [sharedMedia, setSharedMedia] = useState([]);
   const [appearance, setAppearance] = useState({ preset: 'classic', backgroundImage: null });
   const [showAppearance, setShowAppearance] = useState(false);
+  const [showChatSettings, setShowChatSettings] = useState(false);
+  const [chatNotificationsEnabled, setChatNotificationsEnabled] = useState(true);
+  const [notificationTestStatus, setNotificationTestStatus] = useState('');
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [mediaCursor, setMediaCursor] = useState(null);
+  const [mediaHasMore, setMediaHasMore] = useState(false);
+  const [viewerItems, setViewerItems] = useState([]);
+  const [viewerIndex, setViewerIndex] = useState(0);
+  const [viewerZoomed, setViewerZoomed] = useState(false);
+  const [readersMessage, setReadersMessage] = useState(null);
+  const [memberSummary, setMemberSummary] = useState(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [activeCall, setActiveCall] = useState(null);
+  const [callRoom, setCallRoom] = useState(null);
+  const [callLoading, setCallLoading] = useState(false);
   const [pollVisible, setPollVisible] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
   const [pollOptions, setPollOptions] = useState(['', '']);
@@ -90,6 +119,13 @@ export default function ChatScreen({ user }) {
   const presetColor = PRESETS.find((item) => item.id === appearance.preset)?.color || PRESETS[0].color;
   const headerColor = appearance.preset === 'classic' ? presetColor : presetColor;
   const ownBubble = palette.accentWash;
+
+  useEffect(() => {
+    focused.current = isFocused;
+    if (socket.current?.connected) {
+      socket.current.emit('chat:activity', { active: isFocused && AppState.currentState === 'active' });
+    }
+  }, [isFocused]);
 
   const loadHistory = async (before) => {
     const query = before ? `?before=${encodeURIComponent(before)}` : '';
@@ -117,7 +153,12 @@ export default function ChatScreen({ user }) {
       })
       .catch((loadError) => { if (active) setError(loadError.message); })
       .finally(() => { if (active) setLoading(false); });
-    s.on('connect', () => { if (active) { setConnection('live'); setError(''); } });
+    s.on('connect', () => {
+      if (!active) return;
+      setConnection('live');
+      setError('');
+      s.emit('chat:activity', { active: focused.current && AppState.currentState === 'active' });
+    });
     s.on('disconnect', () => { if (active) { setConnection('reconnecting'); setTypingMembers([]); } });
     s.on('connect_error', (connectError) => {
       if (!active) return;
@@ -138,6 +179,7 @@ export default function ChatScreen({ user }) {
       if (!active) return;
       setMessages((current) => merge(current, [message]));
       if (uid(message.member?.id) !== currentUserId) s.emit('chat:read', { messageIds: [message._id] });
+      if (nearBottom.current) requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
     });
     s.on('chat:message:update', (message) => {
       if (active) setMessages((current) => current.map((item) => item._id === message._id ? message : item));
@@ -149,11 +191,37 @@ export default function ChatScreen({ user }) {
       if (!active) return;
       const readIds = new Set(messageIds || []);
       setMessages((current) => current.map((item) => readIds.has(item._id)
-        ? { ...item, readBy: [...new Set([...(item.readBy || []).map(uid), uid(memberId)])], readReceipts: [...(item.readReceipts || []), { memberId: uid(memberId), readAt }] }
+        ? {
+          ...item,
+          readBy: [...new Set([...(item.readBy || []).map(uid), uid(memberId)])],
+          readReceipts: [
+            ...(item.readReceipts || []).filter((receipt) => uid(receipt.memberId) !== uid(memberId)),
+            { memberId: uid(memberId), readAt },
+          ],
+        }
         : item));
     });
     s.on('chat:appearance:update', (saved) => { if (active) setAppearance(saved); });
-    return () => { active = false; s.disconnect(); socket.current = null; };
+    s.on('chat:call:state', (call) => {
+      if (!active) return;
+      setActiveCall(call || null);
+      setCallRoom((current) => {
+        if (!call) {
+          if (current) s.emit('chat:call:activity', { active: false });
+          return null;
+        }
+        return current?.call?.roomName === call.roomName ? { ...current, call } : current;
+      });
+    });
+    const appStateSubscription = AppState.addEventListener('change', (state) => {
+      if (s.connected) s.emit('chat:activity', { active: focused.current && state === 'active' });
+    });
+    return () => {
+      active = false;
+      appStateSubscription.remove();
+      s.disconnect();
+      socket.current = null;
+    };
   }, [currentUserId]);
 
   const runAction = (event, payload) => new Promise((resolve, reject) => {
@@ -165,6 +233,97 @@ export default function ChatScreen({ user }) {
     });
   });
 
+  const joinOrStartCall = async () => {
+    if (callLoading) return;
+    setCallLoading(true);
+    setError('');
+    let joinedCall = null;
+    try {
+      const event = activeCall ? 'chat:call:join' : 'chat:call:start';
+      const result = await runAction(event, activeCall ? { roomName: activeCall.roomName } : {});
+      joinedCall = result.call;
+      const credentials = await api('/chat/calls/token', {
+        method: 'POST',
+        body: { roomName: joinedCall.roomName },
+      });
+      setActiveCall(joinedCall);
+      setCallRoom({ ...credentials, call: joinedCall });
+      socket.current?.emit('chat:call:activity', { active: true });
+    } catch (callError) {
+      if (joinedCall) {
+        await runAction('chat:call:leave', { roomName: joinedCall.roomName }).catch(() => {});
+      }
+      setError(callError.message || 'Unable to join the group call.');
+    } finally {
+      setCallLoading(false);
+    }
+  };
+
+  const leaveCall = async () => {
+    if (!callRoom) return;
+    try { await runAction('chat:call:leave', { roomName: callRoom.call.roomName }); }
+    catch (callError) { setError(callError.message); }
+    finally {
+      socket.current?.emit('chat:call:activity', { active: false });
+      setCallRoom(null);
+    }
+  };
+
+  const endCall = async () => {
+    if (!callRoom) return;
+    try { await runAction('chat:call:end', { roomName: callRoom.call.roomName }); }
+    catch (callError) { setError(callError.message); }
+    finally {
+      socket.current?.emit('chat:call:activity', { active: false });
+      setCallRoom(null);
+    }
+  };
+
+  const openChatSettings = async () => {
+    setShowChatSettings(true);
+    setNotificationTestStatus('');
+    try {
+      const result = await api('/notifications/chat');
+      setChatNotificationsEnabled(result.enabled !== false);
+    } catch (settingsError) { setError(settingsError.message); }
+  };
+
+  const toggleChatNotifications = async (enabled) => {
+    const previous = chatNotificationsEnabled;
+    setChatNotificationsEnabled(enabled);
+    try { await api('/notifications/chat', { method: 'PUT', body: { enabled } }); }
+    catch (settingsError) {
+      setChatNotificationsEnabled(previous);
+      setError(settingsError.message);
+    }
+  };
+
+  const sendTestNotification = async () => {
+    setNotificationTestStatus('');
+    try {
+      const result = await api('/notifications/chat/test', { method: 'POST', body: {} });
+      setNotificationTestStatus(`Test sent to ${result.sent} registered device${result.sent === 1 ? '' : 's'}.`);
+    } catch (testError) { setNotificationTestStatus(testError.message); }
+  };
+
+  const loadMemberSummary = async (member) => {
+    setShowMembers(false);
+    setSummaryLoading(true);
+    setMemberSummary({ member, loading: true });
+    try {
+      const summary = await api(`/chat/members/${encodeURIComponent(uid(member.id))}/jangi-summary`);
+      setMemberSummary(summary);
+    } catch (summaryError) {
+      setMemberSummary({ member, error: summaryError.message });
+    } finally { setSummaryLoading(false); }
+  };
+
+  const selectMention = (member) => {
+    if (!mentionSearch) return;
+    setText(`${text.slice(0, mentionSearch.start)}@${member.name} `);
+    setMentionSearch(null);
+  };
+
   const sendMessage = async () => {
     const value = text.trim();
     if (!value || sending) return;
@@ -173,30 +332,77 @@ export default function ChatScreen({ user }) {
     try {
       await runAction('chat:message', { text: value, ...(replyingTo ? { replyToId: replyingTo._id } : {}) });
       setText('');
+      setMentionSearch(null);
       setReplyingTo(null);
       setTimeout(() => listRef.current?.scrollToEnd({ animated: true }), 40);
     } catch (sendError) { setError(sendError.message); }
     finally { setSending(false); }
   };
 
-  const uploadAsset = async (asset) => {
+  const uploadAsset = async (asset, onProgress = () => {}) => {
     const mediaType = asset.type === 'video' || asset.mimeType?.startsWith('video/') ? 'video' : 'image';
     const signature = await api('/chat/uploads/signature', { method: 'POST', body: { resourceType: mediaType } });
-    const form = new FormData();
-    const file = asset.file || { uri: asset.uri, name: asset.fileName || asset.name || 'chat-upload', type: asset.mimeType || `${mediaType}/jpeg` };
-    form.append('file', file);
-    form.append('api_key', signature.apiKey);
-    form.append('timestamp', String(signature.timestamp));
-    form.append('signature', signature.signature);
-    form.append('public_id', signature.uploadPublicId);
-    const response = await fetch(`https://api.cloudinary.com/v1_1/${signature.cloudName}/${mediaType}/upload`, { method: 'POST', body: form });
-    const uploaded = await response.json();
-    if (!response.ok || !uploaded.secure_url) throw new Error(uploaded.error?.message || 'Media upload failed.');
+    const url = `https://api.cloudinary.com/v1_1/${signature.cloudName}/${mediaType}/upload`;
+    const fields = {
+      api_key: signature.apiKey,
+      timestamp: String(signature.timestamp),
+      signature: signature.signature,
+      public_id: signature.uploadPublicId,
+    };
+    let uploaded;
+    if (Platform.OS === 'web') {
+      if (!asset.file) throw new Error('This browser cannot access the selected media file.');
+      const form = new FormData();
+      form.append('file', asset.file, asset.fileName || asset.name || 'chat-upload');
+      Object.entries(fields).forEach(([key, value]) => form.append(key, value));
+      uploaded = await new Promise((resolve, reject) => {
+        const request = new XMLHttpRequest();
+        request.open('POST', url);
+        request.upload.onprogress = (event) => {
+          if (event.lengthComputable) onProgress(event.loaded / event.total);
+        };
+        request.onload = () => {
+          let result;
+          try { result = JSON.parse(request.responseText); } catch { result = {}; }
+          if (request.status < 200 || request.status >= 300) reject(new Error(result.error?.message || 'Media upload failed.'));
+          else resolve(result);
+        };
+        request.onerror = () => reject(new Error('Media upload failed. Check your connection and try again.'));
+        request.send(form);
+      });
+    } else {
+      const task = FileSystem.createUploadTask(url, asset.uri, {
+        fieldName: 'file',
+        httpMethod: 'POST',
+        mimeType: asset.mimeType || (mediaType === 'video' ? 'video/mp4' : 'image/jpeg'),
+        uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+        parameters: fields,
+      }, ({ totalBytesSent, totalBytesExpectedToSend }) => {
+        if (totalBytesExpectedToSend) onProgress(totalBytesSent / totalBytesExpectedToSend);
+      });
+      const response = await task.uploadAsync();
+      try {
+        uploaded = JSON.parse(response.body);
+      } catch {
+        throw new Error('Cloudinary returned an unreadable upload response.');
+      }
+      if (response.status < 200 || response.status >= 300) {
+        throw new Error(uploaded.error?.message || 'Media upload failed.');
+      }
+    }
+    if (!uploaded.public_id || !uploaded.secure_url || !Number.isSafeInteger(uploaded.bytes) || uploaded.bytes < 1) {
+      throw new Error('Cloudinary returned incomplete media details.');
+    }
     return {
       mediaUrl: uploaded.secure_url,
       mediaType,
       publicId: uploaded.public_id,
       sizeBytes: uploaded.bytes,
+      ...(mediaType === 'video' ? {
+        thumbnailUrl: uploaded.secure_url
+          .replace('/video/upload/', '/video/upload/so_0,w_640,h_640,c_fill/')
+          .replace(/\.[^/.]+$/, '.jpg'),
+      } : {}),
     };
   };
 
@@ -211,13 +417,20 @@ export default function ChatScreen({ user }) {
       if (result.canceled || !result.assets?.length) return;
       if (result.assets.some((asset) => asset.fileSize > 50 * 1024 * 1024)) throw new Error('Each image or video must be under 50 MB.');
       setUploading(true);
+      setUploadProgress(0);
       const media = [];
-      for (const asset of result.assets.slice(0, 5)) media.push(await uploadAsset(asset));
+      const assets = result.assets.slice(0, 5);
+      for (const [index, asset] of assets.entries()) {
+        media.push(await uploadAsset(asset, (progress) => setUploadProgress(
+          Math.floor(((index + progress) / assets.length) * 100),
+        )));
+      }
       await runAction('chat:message', { text: text.trim(), media, ...(replyingTo ? { replyToId: replyingTo._id } : {}) });
       setText('');
+      setMentionSearch(null);
       setReplyingTo(null);
     } catch (uploadError) { setError(uploadError.message); }
-    finally { setUploading(false); }
+    finally { setUploading(false); setUploadProgress(0); }
   };
 
   const loadEarlier = async () => {
@@ -254,13 +467,63 @@ export default function ChatScreen({ user }) {
 
   const loadSharedMedia = async () => {
     setShowMedia(true);
-    try { const result = await api('/chat/media'); setSharedMedia(result.media || []); }
+    try {
+      const result = await api('/chat/media');
+      setSharedMedia(result.media || []);
+      setMediaCursor(result.nextCursor || null);
+      setMediaHasMore(Boolean(result.hasMore));
+    }
     catch (mediaError) { setError(mediaError.message); }
+  };
+
+  const loadOlderSharedMedia = async () => {
+    if (!mediaCursor || !mediaHasMore) return;
+    try {
+      const result = await api(`/chat/media?before=${encodeURIComponent(mediaCursor)}`);
+      setSharedMedia((current) => [...current, ...(result.media || [])]);
+      setMediaCursor(result.nextCursor || null);
+      setMediaHasMore(Boolean(result.hasMore));
+    } catch (mediaError) { setError(mediaError.message); }
+  };
+
+  const openGallery = (item, items) => {
+    const list = items.length ? items : [item];
+    const index = Math.max(0, list.findIndex((entry) => entry.mediaUrl === item.mediaUrl));
+    setViewerItems(list);
+    setViewerIndex(index);
   };
 
   const saveAppearance = async (preset) => {
     try {
       const saved = await api('/chat/appearance', { method: 'PUT', body: { ...appearance, preset } });
+      setAppearance(saved);
+    } catch (appearanceError) { setError(appearanceError.message); }
+  };
+
+  const chooseChatBackground = async () => {
+    try {
+      const permission = Platform.OS === 'web' ? { granted: true } : await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (!permission.granted) throw new Error('Allow photo library access to choose a chat background.');
+      const result = await ImagePicker.launchImageLibraryAsync({ mediaTypes: ['images'], quality: 0.9 });
+      if (result.canceled || !result.assets?.[0]) return;
+      setUploading(true);
+      setUploadProgress(0);
+      const image = await uploadAsset(result.assets[0], (progress) => setUploadProgress(Math.floor(progress * 100)));
+      const saved = await api('/chat/appearance', {
+        method: 'PUT',
+        body: { ...appearance, backgroundImage: image.mediaUrl },
+      });
+      setAppearance(saved);
+    } catch (appearanceError) { setError(appearanceError.message); }
+    finally { setUploading(false); setUploadProgress(0); }
+  };
+
+  const clearChatBackground = async () => {
+    try {
+      const saved = await api('/chat/appearance', {
+        method: 'PUT',
+        body: { ...appearance, backgroundImage: null },
+      });
       setAppearance(saved);
     } catch (appearanceError) { setError(appearanceError.message); }
   };
@@ -273,6 +536,9 @@ export default function ChatScreen({ user }) {
   const typingText = typingMembers.length === 1 ? `${typingMembers[0].name} is typing…`
     : typingMembers.length > 1 ? `${typingMembers.length} members are typing…` : '';
   const onlineIds = new Set(onlineMembers.map((member) => uid(member.id || member._id)));
+  const mentionSuggestions = mentionSearch
+    ? members.filter((member) => member.name.toLocaleLowerCase().includes(mentionSearch.query.toLocaleLowerCase())).slice(0, 6)
+    : [];
   const mediaOnly = messages.flatMap((message) => (message.media || []).map((media) => ({
     ...media, _id: `${message._id}-${media.mediaUrl}`, member: message.member, createdAt: message.createdAt,
   })));
@@ -325,7 +591,7 @@ export default function ChatScreen({ user }) {
                   })}
                   <Text style={{ color: palette.muted, fontSize: 10 }}>{item.poll.closedAt ? 'Poll closed' : `${voterCount} voter${voterCount === 1 ? '' : 's'}${item.poll.allowMultiple ? ' · Choose all that apply' : ''}`}</Text>
                 </View>}
-                {!!item.media?.length && <View style={styles.mediaGrid}>{item.media.map((asset) => <Pressable key={asset.mediaUrl} onPress={() => openUrl(asset.mediaUrl)}>
+                {!!item.media?.length && <View style={styles.mediaGrid}>{item.media.map((asset) => <Pressable key={asset.mediaUrl} onPress={() => openGallery(asset, mediaOnly)}>
                   <View style={[styles.mediaTile, { backgroundColor: palette.background }]}>
                     {asset.mediaType === 'image' ? <Image source={{ uri: asset.mediaUrl }} style={styles.mediaImage} resizeMode="cover" />
                       : <View style={styles.videoPlaceholder}><Ionicons name="play-circle" size={40} color={palette.accent} /><Text style={{ color: palette.ink }}>Video</Text></View>}
@@ -333,7 +599,7 @@ export default function ChatScreen({ user }) {
                 </Pressable>)}</View>}
               </>
             )}
-            <View style={styles.messageFooter}><Text style={{ color: palette.muted, fontSize: 10 }}>{timeLabel(item.createdAt)}</Text>{mine && <Text style={{ color: seenBy ? '#1686B0' : palette.muted, fontSize: 10 }}>✓{seenBy ? '✓' : ''} {seenBy}/{recipientCount}</Text>}</View>
+            <View style={styles.messageFooter}><Text style={{ color: palette.muted, fontSize: 10 }}>{timeLabel(item.createdAt)}</Text>{mine && <Pressable onPress={() => setReadersMessage(item)}><Text style={{ color: seenBy ? '#1686B0' : palette.muted, fontSize: 10 }}>✓{seenBy ? '✓' : ''} {seenBy}/{recipientCount}</Text></Pressable>}</View>
             {Object.entries(reactions).length > 0 && <View style={{ flexDirection: 'row', gap: 4, flexWrap: 'wrap' }}>{Object.entries(reactions).map(([emoji, ids]) =>
               <Pressable key={emoji} onPress={() => runMessageAction('chat:reaction', { messageId: item._id, emoji })} style={[styles.reactionChip, { backgroundColor: palette.surface }]}><Text>{emoji} {ids.length}</Text></Pressable>)}</View>}
             {item.poll && !item.poll.closedAt && uid(item.member?.id) === currentUserId && <Pressable onPress={() => runMessageAction('chat:poll:close', { messageId: item._id })}><Text style={{ color: palette.accent, fontSize: 11, fontWeight: '700' }}>Close poll</Text></Pressable>}
@@ -353,14 +619,26 @@ export default function ChatScreen({ user }) {
         <Pressable style={styles.headerButton} onPress={loadSharedMedia} accessibilityLabel="Shared photos and videos"><Ionicons name="images-outline" size={21} color="#fff" /></Pressable>
         <Pressable style={styles.headerButton} onPress={() => setPollVisible(true)} accessibilityLabel="Create a poll"><Ionicons name="stats-chart-outline" size={20} color="#fff" /></Pressable>
         {isAdmin && <Pressable style={styles.headerButton} onPress={() => setShowAppearance(true)} accessibilityLabel="Chat appearance"><Ionicons name="color-palette-outline" size={20} color="#fff" /></Pressable>}
-        <Pressable style={[styles.headerButton, { opacity: 0.55 }]} onPress={() => setError('Group calls are not configured in this Jangi app yet.')} accessibilityLabel="Group calls not configured"><Ionicons name="videocam-outline" size={21} color="#fff" /></Pressable>
+        <Pressable style={[styles.headerButton, { opacity: callLoading || callRoom ? 0.55 : 1 }]} disabled={callLoading || Boolean(callRoom)} onPress={joinOrStartCall} accessibilityLabel={activeCall ? 'Join group video call' : 'Start group video call'}>
+          {callLoading ? <ActivityIndicator size="small" color="#fff" /> : <Ionicons name={activeCall ? 'videocam' : 'videocam-outline'} size={21} color="#fff" />}
+        </Pressable>
+        <Pressable style={styles.headerButton} onPress={openChatSettings} accessibilityLabel="Chat settings"><Ionicons name="settings-outline" size={20} color="#fff" /></Pressable>
       </View>
       {loading ? <View style={styles.center}><ActivityIndicator color={palette.accent} /><Text style={{ color: palette.muted }}>Opening group chat…</Text></View> : (
         <>
           {!!error && <Pressable onPress={() => setError('')} style={[styles.errorBanner, { backgroundColor: palette.surface }]}><Text style={{ color: palette.danger }}>{error}  ×</Text></Pressable>}
+          <ImageBackground source={appearance.backgroundImage ? { uri: appearance.backgroundImage } : undefined}
+            style={{ flex: 1 }} imageStyle={{ opacity: 0.12 }}>
           <FlatList ref={listRef} data={messages} keyExtractor={(item) => item._id} renderItem={renderMessage}
             contentContainerStyle={[styles.messageList, !messages.length && { flexGrow: 1, justifyContent: 'center' }]}
-            keyboardShouldPersistTaps="handled" onContentSizeChange={() => { if (!loadingOlder) listRef.current?.scrollToEnd({ animated: false }); }}
+            maintainVisibleContentPosition={{ minIndexForVisible: 1 }}
+            keyboardShouldPersistTaps="handled"
+            onScroll={(event) => {
+              const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+              nearBottom.current = contentSize.height - contentOffset.y - layoutMeasurement.height < 120;
+            }}
+            scrollEventThrottle={100}
+            onContentSizeChange={() => { if (nearBottom.current && !loadingOlder) listRef.current?.scrollToEnd({ animated: false }); }}
             onEndReached={() => { if (hasMore && !loadingOlder) loadEarlier(); }} onEndReachedThreshold={0.05}
             ListHeaderComponent={hasMore ? <Pressable disabled={loadingOlder} onPress={loadEarlier} style={styles.loadEarlier}>
               {loadingOlder ? <ActivityIndicator size="small" color={palette.accent} /> : <Ionicons name="chevron-up" size={16} color={palette.accent} />}
@@ -368,16 +646,30 @@ export default function ChatScreen({ user }) {
             </Pressable> : null}
             ListEmptyComponent={<View style={styles.center}><Ionicons name="chatbubbles-outline" size={34} color={palette.muted} /><Text style={{ color: palette.ink, fontWeight: '800' }}>Start the conversation</Text><Text style={{ color: palette.muted }}>Share an update with your Jangi group.</Text></View>}
           />
+          </ImageBackground>
           {!!typingText && <Text style={[styles.typing, { color: palette.accent }]}>{typingText}</Text>}
+          {mentionSearch && <View style={[styles.mentionSuggestions, { backgroundColor: palette.surface, borderColor: palette.line }]}>
+            {mentionSuggestions.map((member) => <Pressable key={uid(member.id)} onPress={() => selectMention(member)} style={[styles.mentionRow, { borderBottomColor: palette.line }]}>
+              <View style={[styles.memberAvatar, { backgroundColor: palette.accentWash }]}><Text style={{ color: palette.accent, fontWeight: '800' }}>{member.name?.[0]?.toUpperCase() || 'J'}</Text></View>
+              <Text style={{ color: palette.ink, fontWeight: '700', flex: 1 }}>{member.name}</Text>
+              <Text style={{ color: onlineIds.has(uid(member.id)) ? palette.success : palette.muted, fontSize: 10 }}>{onlineIds.has(uid(member.id)) ? 'Online' : 'Member'}</Text>
+            </Pressable>)}
+            {!mentionSuggestions.length && <Text style={{ color: palette.muted, padding: 12, fontSize: 12 }}>No members match that mention.</Text>}
+          </View>}
           <View style={[styles.composer, { backgroundColor: palette.background, borderColor: palette.line }]}>
             {replyingTo && <View style={[styles.replyBar, { backgroundColor: palette.surface, borderColor: palette.line }]}>
               <View style={{ flex: 1 }}><Text style={{ color: palette.accent, fontSize: 11, fontWeight: '800' }}>Replying to {replyingTo.member?.name}</Text><Text numberOfLines={1} style={{ color: palette.muted, fontSize: 11 }}>{replyingTo.text || 'Media message'}</Text></View>
               <Pressable onPress={() => setReplyingTo(null)}><Ionicons name="close" size={19} color={palette.muted} /></Pressable>
             </View>}
             <View style={styles.composerRow}>
-              <Pressable onPress={chooseMedia} disabled={sending || uploading} style={styles.attachButton} accessibilityLabel="Attach photo or video">{uploading ? <ActivityIndicator size="small" color={palette.accent} /> : <Ionicons name="add" size={25} color={palette.muted} />}</Pressable>
+              <Pressable onPress={chooseMedia} disabled={sending || uploading} style={styles.attachButton} accessibilityLabel="Attach photo or video">{uploading ? <Text style={{ color: palette.accent, fontSize: 10 }}>{uploadProgress}%</Text> : <Ionicons name="add" size={25} color={palette.muted} />}</Pressable>
               <TextInput style={[styles.input, { backgroundColor: palette.surface, color: palette.ink }]} value={text}
-                onChangeText={(value) => { setText(value); socket.current?.emit('chat:typing', { typing: Boolean(value.trim()) }); }}
+                onChangeText={(value) => {
+                  setText(value);
+                  const match = value.match(/(?:^|\s)@([^\n@]*)$/);
+                  setMentionSearch(match ? { start: value.length - match[1].length - 1, query: match[1] } : null);
+                  socket.current?.emit('chat:typing', { typing: Boolean(value.trim()) });
+                }}
                 onBlur={() => socket.current?.emit('chat:typing', { typing: false })}
                 placeholder="Message everyone…" placeholderTextColor={palette.muted} multiline maxLength={2000} accessibilityLabel="Group chat message" />
               <Pressable onPress={sendMessage} disabled={sending || !text.trim()} style={[styles.sendButton, { backgroundColor: palette.accent, opacity: sending || !text.trim() ? 0.5 : 1 }]}>
@@ -422,7 +714,15 @@ export default function ChatScreen({ user }) {
           <View style={[styles.sheet, { backgroundColor: palette.surface, maxHeight: '80%' }]}>
             <View style={styles.rowBetween}><View><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Jangi members</Text><Text style={{ color: palette.muted }}>{onlineMembers.length} online · {members.length} total</Text></View><Pressable onPress={() => setShowMembers(false)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
             <FlatList data={[...members].sort((a, b) => Number(onlineIds.has(uid(b.id))) - Number(onlineIds.has(uid(a.id))))} keyExtractor={(member) => uid(member.id)}
-              renderItem={({ item }) => <View style={[styles.memberRow, { borderBottomColor: palette.line }]}><View style={[styles.memberAvatar, { backgroundColor: palette.accentWash }]}><Text style={{ color: palette.accent, fontWeight: '800' }}>{item.name?.[0]?.toUpperCase() || 'J'}</Text></View><Text style={{ color: palette.ink, flex: 1 }}>{item.name}</Text><View style={[styles.onlineDot, { backgroundColor: onlineIds.has(uid(item.id)) ? '#55C98B' : palette.muted }]} /><Text style={{ color: palette.muted, fontSize: 11 }}>{onlineIds.has(uid(item.id)) ? 'Online' : item.lastSeenAt ? `Seen ${new Date(item.lastSeenAt).toLocaleDateString()}` : 'Offline'}</Text></View>}
+              renderItem={({ item }) => <Pressable onPress={() => loadMemberSummary(item)} style={[styles.memberRow, { borderBottomColor: palette.line }]}>
+                {item.picture
+                  ? <Image source={{ uri: item.picture }} style={styles.memberAvatar} />
+                  : <View style={[styles.memberAvatar, { backgroundColor: palette.accentWash }]}><Text style={{ color: palette.accent, fontWeight: '800' }}>{item.name?.[0]?.toUpperCase() || 'J'}</Text></View>}
+                <Text style={{ color: palette.ink, flex: 1 }}>{item.name}</Text>
+                <View style={[styles.onlineDot, { backgroundColor: onlineIds.has(uid(item.id)) ? '#55C98B' : palette.muted }]} />
+                <Text style={{ color: palette.muted, fontSize: 11 }}>{onlineIds.has(uid(item.id)) ? 'Online' : item.lastSeenAt ? `Seen ${new Date(item.lastSeenAt).toLocaleDateString()}` : 'Offline'}</Text>
+                <Ionicons name="chevron-forward" size={16} color={palette.muted} />
+              </Pressable>}
               ListEmptyComponent={<Text style={{ color: palette.muted, padding: 18 }}>Member list is unavailable.</Text>} />
           </View>
         </View>
@@ -432,10 +732,46 @@ export default function ChatScreen({ user }) {
         <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => setShowMedia(false)} />
           <View style={[styles.sheet, { backgroundColor: palette.surface, maxHeight: '84%' }]}>
             <View style={styles.rowBetween}><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Shared media</Text><Pressable onPress={() => setShowMedia(false)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
-            <FlatList data={sharedMedia.length ? sharedMedia : mediaOnly} keyExtractor={(item) => item._id || item.id} numColumns={3} contentContainerStyle={{ gap: 5, paddingVertical: 12 }}
-              renderItem={({ item }) => <Pressable onPress={() => openUrl(item.mediaUrl)} style={[styles.galleryTile, { backgroundColor: palette.background }]}>{item.mediaType === 'image' ? <Image source={{ uri: item.mediaUrl }} style={styles.galleryImage} /> : <Ionicons name="play-circle" size={34} color={palette.accent} />}</Pressable>}
+            <FlatList data={sharedMedia} keyExtractor={(item) => `${item.mediaUrl}-${item.createdAt}`} numColumns={3} contentContainerStyle={{ gap: 5, paddingVertical: 12 }}
+              onEndReached={loadOlderSharedMedia} onEndReachedThreshold={0.4}
+              renderItem={({ item }) => <Pressable onPress={() => openGallery(item, sharedMedia)} style={[styles.galleryTile, { backgroundColor: palette.background }]}>
+                {item.mediaType === 'image' ? <Image source={{ uri: item.mediaUrl }} style={styles.galleryImage} />
+                  : item.thumbnailUrl
+                    ? <Image source={{ uri: item.thumbnailUrl }} style={styles.galleryImage} />
+                    : <Ionicons name="play-circle" size={34} color={palette.accent} />}
+              </Pressable>}
+              ListFooterComponent={mediaHasMore ? <Pressable onPress={loadOlderSharedMedia} style={styles.loadEarlier}><Text style={{ color: palette.accent }}>Load older shared media</Text></Pressable> : null}
               ListEmptyComponent={<Text style={{ color: palette.muted, padding: 18 }}>No shared photos or videos yet.</Text>} />
           </View>
+        </View>
+      </Modal>
+
+      <Modal visible={viewerItems.length > 0} transparent animationType="fade" onRequestClose={() => { setViewerItems([]); setViewerZoomed(false); }}>
+        <View style={styles.viewerBackdrop}>
+          <Pressable style={styles.viewerClose} onPress={() => { setViewerItems([]); setViewerZoomed(false); }}><Ionicons name="close" size={27} color="#fff" /></Pressable>
+          <Text style={styles.viewerCounter}>{viewerIndex + 1} / {viewerItems.length}</Text>
+          <FlatList
+            key={`viewer-${viewerItems.length}`}
+            data={viewerItems}
+            horizontal
+            pagingEnabled
+            initialScrollIndex={viewerIndex}
+            getItemLayout={(_data, index) => ({ length: Dimensions.get('window').width, offset: Dimensions.get('window').width * index, index })}
+            keyExtractor={(item) => item.mediaUrl}
+            onMomentumScrollEnd={(event) => {
+              const nextIndex = Math.round(event.nativeEvent.contentOffset.x / Dimensions.get('window').width);
+              setViewerIndex(nextIndex);
+              setViewerZoomed(false);
+            }}
+            renderItem={({ item }) => <View style={{ width: Dimensions.get('window').width, flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+              {item.mediaType === 'video'
+                ? <VideoMedia url={item.mediaUrl} style={styles.viewerMedia} />
+                : <Pressable onPress={() => setViewerZoomed((current) => !current)} style={styles.viewerImageFrame}>
+                  <Image source={{ uri: item.mediaUrl }} resizeMode="contain" style={[styles.viewerMedia, viewerZoomed && styles.viewerZoomed]} />
+                </Pressable>}
+              <Text style={styles.viewerMember}>{item.member?.name || 'Jangi member'} · {dateLabel(item.createdAt)}</Text>
+            </View>}
+          />
         </View>
       </Modal>
 
@@ -445,9 +781,102 @@ export default function ChatScreen({ user }) {
             <View style={styles.rowBetween}><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Group chat appearance</Text><Pressable onPress={() => setShowAppearance(false)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
             <Text style={{ color: palette.muted }}>Choose a color theme for everyone.</Text>
             {PRESETS.map((preset) => <Pressable key={preset.id} onPress={() => saveAppearance(preset.id)} style={styles.actionRow}><View style={[styles.swatch, { backgroundColor: preset.color }]} /><Text style={{ color: palette.ink, flex: 1 }}>{preset.label}</Text>{appearance.preset === preset.id && <Ionicons name="checkmark-circle" size={20} color={palette.accent} />}</Pressable>)}
+            <Pressable onPress={chooseChatBackground} disabled={uploading} style={styles.actionRow}>
+              <Ionicons name="image-outline" size={20} color={palette.accent} />
+              <Text style={{ color: palette.ink, flex: 1 }}>{uploading ? `Uploading background ${uploadProgress}%` : 'Choose shared background image'}</Text>
+              {uploading && <ActivityIndicator size="small" color={palette.accent} />}
+            </Pressable>
+            {!!appearance.backgroundImage && <Pressable onPress={clearChatBackground} style={styles.actionRow}>
+              <Ionicons name="trash-outline" size={20} color={palette.danger} />
+              <Text style={{ color: palette.danger }}>Remove shared background</Text>
+            </Pressable>}
           </View>
         </View>
       </Modal>
+
+      <Modal visible={showChatSettings} transparent animationType="slide" onRequestClose={() => setShowChatSettings(false)}>
+        <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => setShowChatSettings(false)} />
+          <View style={[styles.sheet, { backgroundColor: palette.surface }]}>
+            <View style={styles.rowBetween}><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Chat notifications</Text><Pressable onPress={() => setShowChatSettings(false)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
+            <Pressable onPress={() => toggleChatNotifications(!chatNotificationsEnabled)} style={styles.actionRow}>
+              <Ionicons name={chatNotificationsEnabled ? 'notifications' : 'notifications-off'} size={21} color={palette.accent} />
+              <Text style={{ color: palette.ink, flex: 1 }}>Message and call alerts</Text>
+              <Ionicons name={chatNotificationsEnabled ? 'checkbox' : 'square-outline'} size={22} color={palette.accent} />
+            </Pressable>
+            <Text style={{ color: palette.muted, fontSize: 12 }}>Alerts are suppressed while you are actively using the chat.</Text>
+            <Pressable onPress={sendTestNotification} style={[styles.primaryAction, { backgroundColor: palette.accent }]}>
+              <Text style={{ color: '#fff', fontWeight: '800' }}>Send test notification</Text>
+            </Pressable>
+            {!!notificationTestStatus && <Text style={{ color: notificationTestStatus.includes('sent') ? palette.success : palette.danger, fontSize: 12 }}>{notificationTestStatus}</Text>}
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(readersMessage)} transparent animationType="slide" onRequestClose={() => setReadersMessage(null)}>
+        <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => setReadersMessage(null)} />
+          <View style={[styles.sheet, { backgroundColor: palette.surface, maxHeight: '75%' }]}>
+            <View style={styles.rowBetween}><Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>Message read by</Text><Pressable onPress={() => setReadersMessage(null)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable></View>
+            <Text style={{ color: palette.muted }}>{readersMessage?.text || 'Photo, video, or poll'}</Text>
+            <ScrollView>
+              {(readersMessage?.readReceipts || []).filter((receipt) => uid(receipt.memberId) !== currentUserId).map((receipt) => {
+                const member = members.find((candidate) => uid(candidate.id) === uid(receipt.memberId));
+                return <View key={uid(receipt.memberId)} style={styles.actionRow}>
+                  <Ionicons name="checkmark-done" size={20} color={palette.success} />
+                  <Text style={{ color: palette.ink, flex: 1 }}>{member?.name || 'Jangi member'}</Text>
+                  <Text style={{ color: palette.muted, fontSize: 11 }}>{receipt.readAt ? timeLabel(receipt.readAt) : ''}</Text>
+                </View>;
+              })}
+              {!(readersMessage?.readReceipts || []).some((receipt) => uid(receipt.memberId) !== currentUserId)
+                && <Text style={{ color: palette.muted, paddingVertical: 12 }}>No one else has read this message yet.</Text>}
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>
+
+      <Modal visible={Boolean(memberSummary)} transparent animationType="slide" onRequestClose={() => setMemberSummary(null)}>
+        <View style={styles.modalBackdrop}><Pressable style={StyleSheet.absoluteFill} onPress={() => setMemberSummary(null)} />
+          <View style={[styles.sheet, { backgroundColor: palette.surface, maxHeight: '85%' }]}>
+            <View style={styles.rowBetween}>
+              <Text style={{ color: palette.ink, fontWeight: '800', fontSize: 18 }}>{memberSummary?.member?.name || 'Jangi member'}</Text>
+              <Pressable onPress={() => setMemberSummary(null)}><Ionicons name="close" size={22} color={palette.muted} /></Pressable>
+            </View>
+            {(summaryLoading || memberSummary?.loading) && <ActivityIndicator color={palette.accent} />}
+            {!!memberSummary?.error && <Text style={{ color: palette.danger }}>{memberSummary.error}</Text>}
+            {memberSummary?.cycle && <ScrollView>
+              <Text style={{ color: palette.muted }}>{memberSummary.cycle.name} · {memberSummary.cycle.status}</Text>
+              <Text style={{ color: palette.ink, marginTop: 8 }}>{memberSummary.isParticipant ? 'Member of this Jangi cycle' : 'Not in the current cycle'}</Text>
+              {memberSummary.draw && <Text style={{ color: palette.ink, marginTop: 6 }}>Payout position: {memberSummary.draw.position} {memberSummary.draw.finalized ? '· confirmed' : '· not confirmed'}</Text>}
+              {memberSummary.visibility?.contributions && <>
+                <Text style={[styles.summaryHeading, { color: palette.ink }]}>Monthly contributions</Text>
+                {(memberSummary.contributions || []).map((contribution) => <View key={contribution.month} style={styles.summaryRow}>
+                  <Text style={{ color: palette.ink, flex: 1 }}>{contribution.month}</Text>
+                  <Text style={{ color: palette.muted }}>{contribution.status} · {Number(contribution.expectedAmount || 0).toLocaleString()} XAF</Text>
+                </View>)}
+              </>}
+              {memberSummary.visibility?.payouts && <>
+                <Text style={[styles.summaryHeading, { color: palette.ink }]}>Payouts</Text>
+                {(memberSummary.payouts || []).map((payout) => <Text key={payout.position} style={{ color: palette.muted, paddingVertical: 3 }}>
+                  Position {payout.position} · {Number(payout.amount || 0).toLocaleString()} XAF · {payout.status}
+                </Text>)}
+              </>}
+              {memberSummary.savings && <Text style={{ color: palette.ink, marginTop: 10 }}>Savings balance: {Number(memberSummary.savings.balance || 0).toLocaleString()} XAF</Text>}
+            </ScrollView>}
+            {memberSummary && !memberSummary.cycle && !memberSummary.loading && !memberSummary.error && <Text style={{ color: palette.muted }}>There is no current Jangi cycle.</Text>}
+          </View>
+        </View>
+      </Modal>
+
+      <ChatVideoCallRoom
+        visible={Boolean(callRoom)}
+        serverUrl={callRoom?.url}
+        token={callRoom?.token}
+        call={callRoom?.call}
+        currentUserId={currentUserId}
+        palette={palette}
+        headerColor={headerColor}
+        onLeave={leaveCall}
+        onEnd={endCall}
+      />
     </KeyboardAvoidingView>
   );
 }
@@ -494,8 +923,19 @@ const styles = StyleSheet.create({
   rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   memberRow: { minHeight: 54, flexDirection: 'row', alignItems: 'center', gap: 9, borderBottomWidth: StyleSheet.hairlineWidth },
   memberAvatar: { width: 36, height: 36, borderRadius: 18, alignItems: 'center', justifyContent: 'center' },
+  mentionSuggestions: { maxHeight: 220, borderWidth: 1, borderRadius: 12, marginHorizontal: 10, marginBottom: 6, overflow: 'hidden' },
+  mentionRow: { minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 9, paddingHorizontal: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   onlineDot: { width: 7, height: 7, borderRadius: 4 },
   galleryTile: { width: '31%', aspectRatio: 1, margin: '1%', alignItems: 'center', justifyContent: 'center', borderRadius: 8, overflow: 'hidden' },
   galleryImage: { width: '100%', height: '100%' },
   swatch: { width: 22, height: 22, borderRadius: 11 },
+  viewerBackdrop: { flex: 1, backgroundColor: '#05090D' },
+  viewerClose: { position: 'absolute', zIndex: 2, top: 16, left: 16, width: 42, height: 42, alignItems: 'center', justifyContent: 'center', borderRadius: 22, backgroundColor: 'rgba(0,0,0,0.5)' },
+  viewerCounter: { position: 'absolute', zIndex: 2, top: 27, right: 18, color: '#fff', fontSize: 13, fontWeight: '700' },
+  viewerMedia: { width: '100%', height: '82%' },
+  viewerImageFrame: { width: '100%', flex: 1, alignItems: 'center', justifyContent: 'center', overflow: 'hidden' },
+  viewerZoomed: { transform: [{ scale: 1.8 }] },
+  viewerMember: { position: 'absolute', bottom: 18, color: '#fff', backgroundColor: 'rgba(0,0,0,0.55)', borderRadius: 16, paddingHorizontal: 12, paddingVertical: 6, fontSize: 12 },
+  summaryHeading: { fontWeight: '800', fontSize: 15, marginTop: 16, marginBottom: 5 },
+  summaryRow: { flexDirection: 'row', alignItems: 'center', paddingVertical: 5, borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: '#DCE6E8' },
 });

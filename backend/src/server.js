@@ -14,6 +14,7 @@ import {
 import { notifyUsers } from './notifications.js';
 import { validateChatMessage } from './chat.js';
 import { attachChatNamespace } from './chatRealtime.js';
+import { createChatCallSessions } from './chatCallSessions.js';
 import { migrateContributionSlots, watchPending } from './payments.js';
 import { watchPendingFunds } from './funds.js';
 import { createRouter } from './routes.js';
@@ -40,11 +41,12 @@ await Promise.all([
 ]);
 await migrateContributionSlots();
 const gateway = await createGateway();
+const chatCallSessions = createChatCallSessions();
 
 const app = express();
 app.set('trust proxy', 1);
 app.use(helmet(), cors({ origin: CORS_ORIGIN?.split(',') || false }), express.json({ limit: '50kb' }));
-app.use('/api', createRouter(gateway));
+app.use('/api', createRouter(gateway, { chatCallSessions }));
 app.use((error, _req, res, _next) => {
   let status = error.status || 500;
   let message = error.message;
@@ -59,7 +61,7 @@ app.use((error, _req, res, _next) => {
 
 const server = createServer(app);
 const io = new Server(server, { cors: { origin: CORS_ORIGIN?.split(',') || false } });
-attachChatNamespace(io);
+attachChatNamespace(io, { chatCallSessions });
 
 async function chatUser(token) {
   const user = await userFromToken(token);

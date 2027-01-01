@@ -7,15 +7,25 @@
     "userInterfaceStyle": "light",
     "scheme": "vildash-jangi",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSCameraUsageDescription": "Vildash Network Jangi uses your camera for group video calls.",
+        "NSMicrophoneUsageDescription": "Vildash Network Jangi uses your microphone for group video calls."
+      }
     },
     "android": {
-      "package": "com.vildashnetwork.jangi"
+      "package": "com.vildashnetwork.jangi",
+      "permissions": ["CAMERA", "RECORD_AUDIO", "MODIFY_AUDIO_SETTINGS"]
     },
     "plugins": [
       "expo-secure-store",
       "expo-sharing",
+      "expo-dev-client",
       "expo-notifications",
+      "expo-video",
+      "expo-asset",
+      "@livekit/react-native-expo-plugin",
+      "@config-plugins/react-native-webrtc",
       [
         "expo-audio",
         {
