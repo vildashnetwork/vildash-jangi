@@ -2,8 +2,8 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
 import {
-  AppError, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone,
-  parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
+  AppError, assertCycleJoinable, calculateMonthRange, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone,
+  payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from './logic.js';
 import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
@@ -215,24 +215,23 @@ export function createRouter(gateway) {
   r.post('/cycles/:id/join', async (req, res) => {
     const cycle = await findCycle(req.params.id);
     const current = await assertCurrentCycle(cycle);
-    if (!['open', 'active'].includes(cycle.status)) throw new AppError(409, 'This cycle is closed to new members');
-    if (!req.user.plan) throw new AppError(409, 'Choose your name first');
     const active = cycle.status === 'active';
-    if (active && (cycle.members.some((member) => member.position) || await Payment.exists({ cycle: cycle._id }))) {
-      throw new AppError(409, 'The first draw or payment has started, so the roster is locked. Ask the administrator about the next cycle.');
-    }
+    const hasPayments = active ? Boolean(await Payment.exists({ cycle: cycle._id })) : false;
+    assertCycleJoinable(cycle.status, cycle.members, hasPayments);
+    if (!req.user.plan) throw new AppError(409, 'Choose your name first');
     const mine = cycle.members.find((m) => String(m.user) === String(req.user._id));
     const proposedMembers = cycle.members.map((member) => ({
       plan: String(member.user) === String(req.user._id) ? req.user.plan : member.plan,
     }));
     if (!mine) proposedMembers.push({ plan: req.user.plan });
     if (active) {
-      cycle.turns = validateCycleStart(proposedMembers, cycle.amounts, cycle.months);
-    } else {
-      const turns = projectedTurns(proposedMembers, cycle.amounts);
-      if (cycle.months && turns > cycle.months) {
-        throw new AppError(409, `This cycle has space for ${cycle.months} payout months; this name would require ${turns}.`);
-      }
+      cycle.turns = validateCycleStart(proposedMembers, cycle.amounts);
+      const range = calculateMonthRange(cycle.startMonth || cycle.startDate.toISOString().slice(0, 7), cycle.turns);
+      cycle.startMonth = range.startMonth;
+      cycle.endMonth = range.endMonth;
+      cycle.startDate = range.startDate;
+      cycle.endDate = range.endDate;
+      cycle.months = range.months;
     }
     if (mine) mine.plan = req.user.plan;
     else cycle.members.push({ user: req.user._id, plan: req.user.plan });
@@ -385,7 +384,8 @@ export function createRouter(gateway) {
     const selectedAdminPlan = req.body.adminPlan || req.user.plan;
     if (!selectedAdminPlan) throw new AppError(409, 'Choose your full or half name before creating the cycle.');
     const adminPlan = oneOf(selectedAdminPlan, ['FULL', 'HALF'], 'your Jangi name');
-    const range = parseMonthRange(req.body.startMonth, req.body.endMonth);
+    const startMonth = req.body.startMonth;
+    const { startDate } = calculateMonthRange(startMonth, 1);
     const amounts = await getAmounts();
     const session = await Cycle.startSession();
     let cycle;
@@ -406,7 +406,8 @@ export function createRouter(gateway) {
         [cycle] = await Cycle.create([{
           name,
           frequency: 'monthly',
-          ...range,
+          startMonth,
+          startDate,
           amounts,
           members: [{ user: req.user._id, plan: adminPlan }],
         }], { session });
@@ -433,8 +434,14 @@ export function createRouter(gateway) {
     }
     const adminPlan = existingAdmin?.plan || oneOf(selectedAdminPlan, ['FULL', 'HALF'], 'your Jangi name');
     if (!existingAdmin) cycle.members.push({ user: req.user._id, plan: adminPlan });
-    const turns = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
+    const turns = validateCycleStart(cycle.members, cycle.amounts);
+    const range = calculateMonthRange(cycle.startMonth || cycle.startDate.toISOString().slice(0, 7), turns);
     cycle.turns = turns;
+    cycle.months = range.months;
+    cycle.startMonth = range.startMonth;
+    cycle.endMonth = range.endMonth;
+    cycle.startDate = range.startDate;
+    cycle.endDate = range.endDate;
     cycle.status = 'active';
     req.user.plan = adminPlan;
     await req.user.save();

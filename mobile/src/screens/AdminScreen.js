@@ -177,17 +177,19 @@ function CycleAdmin({ cycle, reload, adminPlan, user, onUserChange }) {
   const base = `/admin/cycles/${cycle.id}`;
   const undrawn = cycle.members.filter((m) => !m.position).length;
   const ordered = [...cycle.members].sort((a, b) => (a.position || 999) - (b.position || 999));
+  const schedule = cycle.startMonth
+    ? `${monthLabel(cycle.startMonth)}${cycle.endMonth ? ` – ${monthLabel(cycle.endMonth)}` : ' · end month calculated at start'}`
+    : `Starts ${day(cycle.startDate)}`;
+  const duration = cycle.status === 'open'
+    ? `${cycle.projectedTurns} estimated months`
+    : `${cycle.months || cycle.turns || cycle.projectedTurns} months`;
   return (
     <Card>
       <View style={{ flexDirection: 'row', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 }}>
         <View style={{ flex: 1, gap: 5 }}>
           <Heading>{cycle.name}</Heading>
           {cycle.isCurrent && <Muted>Current Jangi cycle</Muted>}
-          <Muted>
-            Monthly · {cycle.startMonth
-              ? `${monthLabel(cycle.startMonth)} – ${monthLabel(cycle.endMonth)}`
-              : `Starts ${day(cycle.startDate)}`}
-          </Muted>
+          <Muted>Monthly · {schedule}</Muted>
         </View>
         <Badge status={cycle.status} />
       </View>
@@ -204,7 +206,7 @@ function CycleAdmin({ cycle, reload, adminPlan, user, onUserChange }) {
       <View style={{ gap: 4, paddingTop: 4 }}>
         <Heading>Members · {cycle.members.length}</Heading>
         <Muted>
-          {cycle.fullMembers} full · {cycle.halfMembers} half · {cycle.months || '—'} months · {cycle.projectedTurns} projected turns
+          {cycle.fullMembers} full · {cycle.halfMembers} half · {duration} · {cycle.projectedTurns} projected turns
         </Muted>
         <View style={{ height: 1, backgroundColor: palette.line, marginVertical: 5 }} />
       </View>
@@ -272,10 +274,6 @@ function Cycles({ data, reload, user, onUserChange }) {
     const now = new Date();
     return monthValue(now);
   });
-  const [endMonth, setEndMonth] = useState(() => {
-    const now = new Date();
-    return monthValue(new Date(now.getFullYear(), now.getMonth() + 1, 1));
-  });
   useEffect(() => setAdminPlan(user?.plan || 'FULL'), [user?.plan]);
   const counts = {
     open: data.cycles.filter((cycle) => cycle.status === 'open').length,
@@ -317,27 +315,16 @@ function Cycles({ data, reload, user, onUserChange }) {
         <MonthPickerField
           label="Start month"
           value={startMonth}
-          onChange={(month) => {
-            setStartMonth(month);
-            if (month > endMonth) setEndMonth(month);
-          }}
-        />
-        <MonthPickerField
-          label="End month"
-          value={endMonth}
-          onChange={(month) => {
-            setEndMonth(month);
-            if (month < startMonth) setStartMonth(month);
-          }}
+          onChange={setStartMonth}
         />
         <View style={{ padding: 12, borderRadius: 12, backgroundColor: palette.background, gap: 4 }}>
-          <Heading>Monthly schedule</Heading>
-          <Muted>Members join this single current cycle. Its payout turns must exactly match the number of selected months before it can start.</Muted>
+          <Heading>Automatic monthly duration</Heading>
+          <Muted>Choose the first month. The number of payout months and the end month are calculated from the final member roster when you start the cycle.</Muted>
         </View>
         <Button
           title="Create current cycle"
           busy={busy}
-          onPress={() => send('/admin/cycles', 'POST', { name, startMonth, endMonth, adminPlan }, (result) => {
+          onPress={() => send('/admin/cycles', 'POST', { name, startMonth, adminPlan }, (result) => {
             setName('');
             onUserChange?.({ ...user, plan: result.me?.plan || adminPlan });
           })}

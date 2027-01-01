@@ -70,10 +70,10 @@ function CycleCard({ cycle, user, reload }) {
         <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 11, borderRadius: 12, backgroundColor: palette.surface }}>
           <Ionicons name="calendar-outline" size={18} color={palette.accent} />
           <View style={{ flex: 1, gap: 2 }}>
-            <Muted>{cycle.months ? 'Schedule' : 'Starts'}</Muted>
-            <Body>{cycle.startMonth
+            <Muted>{cycle.endMonth ? 'Schedule' : 'Starts'}</Muted>
+            <Body>{cycle.endMonth
               ? `${monthLabel(cycle.startMonth)} – ${monthLabel(cycle.endMonth)}`
-              : day(cycle.startDate)}</Body>
+              : cycle.startMonth ? monthLabel(cycle.startMonth) : day(cycle.startDate)}</Body>
           </View>
         </View>
         <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 9, padding: 11, borderRadius: 12, backgroundColor: palette.surface }}>
@@ -87,12 +87,12 @@ function CycleCard({ cycle, user, reload }) {
       {cycle.status === 'open' && (
         <View style={{ flexDirection: 'row', gap: 10 }}>
           <View style={{ flex: 1, padding: 11, borderRadius: 12, backgroundColor: palette.surface, gap: 3 }}>
-            <Muted>Schedule</Muted>
-            <Body>{cycle.months || '—'} monthly turns</Body>
+            <Muted>Estimated duration</Muted>
+            <Body>{cycle.projectedTurns} month{cycle.projectedTurns === 1 ? '' : 's'}</Body>
           </View>
           <View style={{ flex: 1, padding: 11, borderRadius: 12, backgroundColor: palette.surface, gap: 3 }}>
-            <Muted>Estimated</Muted>
-            <Body>{cycle.projectedTurns} payout turns</Body>
+            <Muted>Projected payout turns</Muted>
+            <Body>{cycle.projectedTurns}</Body>
           </View>
         </View>
       )}

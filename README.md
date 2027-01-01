@@ -45,8 +45,8 @@ testing them. The generated EAS project ID must be present in `app.json`.
 1. The first account to register becomes the administrator.
 2. Other people register and wait for the administrator to allow access.
 3. Members choose a full name (2,000 FCFA per round) or a half name (100 FCFA per round).
-4. The administrator creates one current monthly cycle by choosing its start and end months; creating a replacement archives the previous open cycle. An active cycle must finish its payouts before a replacement can be created.
-5. Approved members join the current cycle before it starts. If it has started, members may still join until the first draw or payment, provided the roster still exactly matches the selected months; the roster locks afterward. Twenty half names share one full-name turn.
+4. The administrator creates one current monthly cycle by choosing its start month; the number of payout months and end month are calculated automatically from the final roster when the cycle starts. Creating a replacement archives the previous open cycle. An active cycle must finish its payouts before a replacement can be created.
+5. Approved members join the current cycle before it starts. If it has started, members may still join until the first draw or payment, and the term is recalculated from the updated roster; the roster locks afterward. Twenty half names share one full-name turn.
 6. Members draw a server-assigned turn using the animated shuffle card and may reshuffle once before locking their position.
 7. Members pay each round by MTN MoMo or Orange Money through MeSomb.
 8. The administrator records or sends each payout after the required contributions arrive.

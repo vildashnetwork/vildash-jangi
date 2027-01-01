@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  assertTermMatchesTurns, assertWithdrawable, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
+  assertCycleJoinable, assertWithdrawable, calculateMonthRange, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from '../src/logic.js';
 import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
 
@@ -41,13 +41,27 @@ test('month ranges are inclusive and projected turns account for partial half-na
   assert.throws(() => parseMonthRange('2027-13', '2028-01'), /valid month/);
 });
 
-test('cycle term must exactly match calculated payout turns', () => {
-  assert.doesNotThrow(() => assertTermMatchesTurns(4, 4));
-  assert.doesNotThrow(() => assertTermMatchesTurns(null, 4));
-  assert.throws(() => assertTermMatchesTurns(3, 4), /needs 4 payout months/);
-  assert.equal(validateCycleStart(roster(0, 20), amounts, 1), 1);
-  assert.throws(() => validateCycleStart(roster(1, 0), amounts, 1), /at least two members/);
-  assert.throws(() => validateCycleStart(roster(1, 20), amounts, 1), /needs 2 payout months/);
+test('cycle duration is calculated from payout turns starting at the selected month', () => {
+  const twoTurns = calculateMonthRange('2027-11', 2);
+  assert.equal(twoTurns.months, 2);
+  assert.equal(twoTurns.endMonth, '2027-12');
+  assert.equal(twoTurns.startDate.toISOString(), '2027-11-01T00:00:00.000Z');
+  assert.equal(twoTurns.endDate.toISOString(), '2027-12-31T23:59:59.999Z');
+  const oneYearPlus = calculateMonthRange('2027-11', 14);
+  assert.equal(oneYearPlus.endMonth, '2028-12');
+  assert.equal(validateCycleStart(roster(0, 20), amounts), 1);
+  assert.equal(validateCycleStart(roster(2, 0), amounts), 2);
+  assert.throws(() => validateCycleStart(roster(1, 0), amounts), /at least two members/);
+  assert.throws(() => validateCycleStart(roster(1, 20), amounts), /Half names must be a multiple/);
+  assert.throws(() => calculateMonthRange('2027-01', 0), /at least one payout month/);
+});
+
+test('members can join an active cycle only before its first draw or payment', () => {
+  assert.doesNotThrow(() => assertCycleJoinable('open', roster(1, 0), false));
+  assert.doesNotThrow(() => assertCycleJoinable('active', roster(1, 0), false));
+  assert.throws(() => assertCycleJoinable('active', [{ user: 'f0', plan: 'FULL', position: 1 }], false), /roster is locked/);
+  assert.throws(() => assertCycleJoinable('active', roster(2, 0), true), /roster is locked/);
+  assert.throws(() => assertCycleJoinable('completed', roster(2, 0), false), /closed to new members/);
 });
 
 test('500 random draws with reshuffles always fill every turn exactly', () => {

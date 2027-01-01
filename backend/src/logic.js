@@ -68,17 +68,27 @@ export function parseMonthRange(startMonth, endMonth) {
   };
 }
 
-export function assertTermMatchesTurns(months, turns) {
-  if (months != null && months !== turns) {
-    throw new AppError(409, `This roster needs ${turns} payout months, but the selected range has ${months}. Adjust the roster or months.`);
-  }
+export function calculateMonthRange(startMonth, months) {
+  if (!Number.isInteger(months) || months < 1) throw new AppError(400, 'The cycle must have at least one payout month');
+  const start = parseCalendarMonth(startMonth);
+  const endIndex = start.year * 12 + start.month - 1 + months - 1;
+  const endYear = Math.floor(endIndex / 12);
+  const endMonthNumber = endIndex % 12 + 1;
+  if (endYear > 9999) throw new AppError(400, 'The calculated cycle end is outside the supported date range');
+  const endMonth = `${String(endYear).padStart(4, '0')}-${String(endMonthNumber).padStart(2, '0')}`;
+  return parseMonthRange(startMonth, endMonth);
 }
 
-export function validateCycleStart(members, amounts, months) {
+export function validateCycleStart(members, amounts) {
   if (members.length < 2) throw new AppError(409, 'A Jangi cycle needs at least two members');
-  const turns = countTurns(members, amounts);
-  assertTermMatchesTurns(months, turns);
-  return turns;
+  return countTurns(members, amounts);
+}
+
+export function assertCycleJoinable(status, members, hasPayments) {
+  if (!['open', 'active'].includes(status)) throw new AppError(409, 'This cycle is closed to new members');
+  if (status === 'active' && (hasPayments || members.some((member) => member.position))) {
+    throw new AppError(409, 'The first draw or payment has started, so the roster is locked. Ask the administrator about the next cycle.');
+  }
 }
 
 /** What a member collects on their turn: exactly what they pay over the whole cycle. */
