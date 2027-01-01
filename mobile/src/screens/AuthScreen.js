@@ -9,9 +9,18 @@ export default function AuthScreen({ onSignedIn }) {
   const palette = useThemeColors();
   const [joining, setJoining] = useState(false);
   const [name, setName] = useState('');
-  const [phone, setPhone] = useState('');
+  const [phone, setPhone] = useState(() => (
+    Platform.OS === 'web' && typeof window !== 'undefined'
+      ? window.localStorage.getItem('login-phone') || ''
+      : ''
+  ));
   const [password, setPassword] = useState('');
   const [busy, run] = useAction();
+
+  const updatePhone = (value) => {
+    setPhone(value);
+    if (Platform.OS === 'web') window.localStorage.setItem('login-phone', value);
+  };
 
   const submit = () => run(async () => {
     const path = joining ? '/auth/register' : '/auth/login';
@@ -37,7 +46,7 @@ export default function AuthScreen({ onSignedIn }) {
         <Card>
           <Heading>{joining ? 'Create your account' : 'Sign in to your account'}</Heading>
           {joining && <Field label="Full name" value={name} onChangeText={setName} autoComplete="name" />}
-          <Field label="Mobile Money number" value={phone} onChangeText={setPhone} keyboardType="phone-pad" placeholder="6XXXXXXXX" />
+          <Field label="Mobile Money number" value={phone} onChangeText={updatePhone} keyboardType="phone-pad" placeholder="6XXXXXXXX" />
           <Field label="Password (8 characters or more)" value={password} onChangeText={setPassword} secureTextEntry />
           <Button title={joining ? 'Create account' : 'Sign in'} onPress={submit} busy={busy} />
           <Button outline title={joining ? 'I already have an account' : 'Create a new account'} onPress={() => setJoining(!joining)} />
