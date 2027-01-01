@@ -12,6 +12,7 @@ export const User = model('User', new Schema({
   role: { type: String, enum: ['admin', 'member'], default: 'member' },
   status: { type: String, enum: ['pending', 'approved', 'suspended'], default: 'pending' },
   plan,
+  lastSeenAt: Date,
   tokenVersion: { type: Number, default: 0 },
 }, { timestamps: true }));
 
@@ -120,6 +121,20 @@ const messageSchema = new Schema({
   sender: ref('User'),
   kind: { type: String, enum: ['text', 'image', 'file', 'voice'], default: 'text' },
   text: { type: String, default: '', maxlength: 2000 },
+  type: { type: String, enum: ['message', 'poll'], default: 'message' },
+  media: [{
+    _id: false,
+    mediaUrl: { type: String, required: true },
+    mediaType: { type: String, enum: ['image', 'video'], required: true },
+    publicId: { type: String, required: true },
+    sizeBytes: { type: Number, min: 1, max: 50 * 1024 * 1024, required: true },
+  }],
+  replyTo: { type: Schema.Types.ObjectId, ref: 'Message' },
+  poll: Schema.Types.Mixed,
+  reactions: { type: Schema.Types.Mixed, default: {} },
+  readBy: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  deletedFor: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+  deletedAt: Date,
   publicId: String,
   attachmentUrl: String,
   fileName: { type: String, maxlength: 160 },
@@ -127,7 +142,14 @@ const messageSchema = new Schema({
   sizeBytes: { type: Number, min: 1, max: 10 * 1024 * 1024 },
 }, { timestamps: true });
 messageSchema.index({ publicId: 1 }, { unique: true, sparse: true });
+messageSchema.index({ createdAt: -1, _id: -1 });
 export const Message = model('Message', messageSchema);
+
+export const ChatAppearance = model('ChatAppearance', new Schema({
+  _id: { type: String, default: 'group' },
+  preset: { type: String, enum: ['classic', 'lagoon', 'violet', 'sunset'], default: 'classic' },
+  backgroundImage: { type: String, default: null },
+}, { timestamps: true }));
 
 export const Announcement = model('Announcement', new Schema({
   title: { type: String, required: true, maxlength: 120 },

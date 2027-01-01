@@ -16,9 +16,9 @@ first account to register is automatically approved and becomes the administrato
 members who register later wait for approval. Keep the backend private until the
 intended administrator has registered.
 
-Chat photo, document, and voice uploads require `CLOUDINARY_CLOUD_NAME`,
-`CLOUDINARY_API_KEY`, and `CLOUDINARY_API_SECRET` in `backend\.env`. The secret stays
-on the backend; uploads are signed and limited to 10 MB.
+Chat photo and video uploads require `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`,
+and `CLOUDINARY_API_SECRET` in `backend\.env`. The secret stays on the backend;
+uploads are signed and limited to 50 MB each.
 
     npm test
     npm run dev
@@ -51,7 +51,7 @@ testing them. The generated EAS project ID must be present in `app.json`.
 7. Members select one or more unpaid cycle months and see each month’s status and the combined contribution, MeSomb charge, late fine, and total before paying. Multiple selected months are sent as one payment request. A paid or pending month cannot be charged again; the backend also enforces this rule. Monthly contributions are due by the 27th. The MeSomb charge is calculated at 100 FCFA per 1,000 FCFA of contribution; a 100 FCFA daily late fine starts on the 28th and accrues until that month is paid.
 8. Members pay each month by MTN MoMo or Orange Money through MeSomb.
 9. After the required contributions arrive, the administrator sends each payout by MeSomb to the member’s registered MTN or Orange number. Cash payouts are not supported.
-10. Approved members can use the live group chat, share photos and files, and record voice messages in the mobile app.
+10. Approved members can use the live group chat with presence, read receipts, replies, reactions, polls, deletion controls, shared-media browsing, and photos/videos.
 11. Administrators can export transaction CSV reports for a selected date range.
 12. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
 13. Push notifications are sent for approvals, announcements, and new group messages; group announcements are also available from the in-app notifications bell. Light/dark appearance is saved on the device.

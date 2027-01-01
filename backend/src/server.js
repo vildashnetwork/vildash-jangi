@@ -7,9 +7,10 @@ import mongoose from 'mongoose';
 import { Server } from 'socket.io';
 import { userFromToken } from './auth.js';
 import { createGateway } from './mesomb.js';
-import { FundAccount, FundTransaction, Message, Payment, PushToken, UploadPermit, User } from './models.js';
+import { ChatAppearance, FundAccount, FundTransaction, Message, Payment, PushToken, UploadPermit, User } from './models.js';
 import { notifyUsers } from './notifications.js';
 import { validateChatMessage } from './chat.js';
+import { attachChatNamespace } from './chatRealtime.js';
 import { watchPending } from './payments.js';
 import { watchPendingFunds } from './funds.js';
 import { createRouter } from './routes.js';
@@ -21,7 +22,7 @@ if (!MONGODB_URI || !JWT_SECRET || JWT_SECRET.length < 32) {
 
 await mongoose.connect(MONGODB_URI);
 await Promise.all([
-  User.init(), Payment.init(), FundAccount.init(), FundTransaction.init(), PushToken.init(), UploadPermit.init(),
+  User.init(), Payment.init(), FundAccount.init(), FundTransaction.init(), PushToken.init(), UploadPermit.init(), ChatAppearance.init(),
 ]);
 const gateway = await createGateway();
 
@@ -43,6 +44,7 @@ app.use((error, _req, res, _next) => {
 
 const server = createServer(app);
 const io = new Server(server, { cors: { origin: CORS_ORIGIN?.split(',') || false } });
+attachChatNamespace(io);
 
 async function chatUser(token) {
   const user = await userFromToken(token);

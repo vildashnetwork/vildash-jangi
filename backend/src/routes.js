@@ -6,7 +6,8 @@ import {
   DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, paidContributionCount,
   paidContributionRounds, parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from './logic.js';
-import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
+import { Announcement, ChatAppearance, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
+import { broadcastChatAppearance, chatMessageView, getChatAppearance } from './chatRealtime.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
 import { paymentCsv, paymentCsvHeader, reportDateRange } from './reports.js';
 import { contributeToFund, fundSnapshot, fundTotals, refreshFund, resolveFund, withdrawSavings } from './funds.js';
@@ -356,6 +357,85 @@ export function createRouter(gateway) {
     const before = req.query.before ? { createdAt: { $lt: new Date(String(req.query.before)) } } : {};
     const messages = await Message.find(before).sort({ createdAt: -1 }).limit(50).populate('sender', 'name');
     res.json(messages.reverse());
+  });
+
+  r.get('/chat/messages', async (req, res) => {
+    let before = null;
+    if (req.query.before) {
+      try {
+        const decoded = Buffer.from(String(req.query.before), 'base64url').toString('utf8');
+        before = JSON.parse(decoded);
+      } catch {
+        throw new AppError(400, 'Invalid message cursor');
+      }
+      if (!before?.date || !before?.id || !Number.isFinite(new Date(before.date).getTime())) {
+        throw new AppError(400, 'Invalid message cursor');
+      }
+    }
+    const filter = { deletedFor: { $ne: req.user._id } };
+    if (before) filter.$or = [
+      { createdAt: { $lt: new Date(before.date) } },
+      { createdAt: new Date(before.date), _id: { $lt: before.id } },
+    ];
+    const rows = await Message.find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .limit(41)
+      .populate('sender', 'name')
+      .populate({ path: 'replyTo', select: 'text sender media deletedAt', populate: { path: 'sender', select: 'name' } });
+    const hasMore = rows.length > 40;
+    const page = rows.slice(0, 40);
+    const messages = await Promise.all(page.reverse().map(chatMessageView));
+    const oldest = page[0];
+    res.json({
+      messages,
+      hasMore,
+      nextCursor: hasMore && oldest
+        ? Buffer.from(JSON.stringify({ date: oldest.createdAt.toISOString(), id: String(oldest._id) })).toString('base64url')
+        : null,
+    });
+  });
+
+  r.get('/chat/members', async (_req, res) => {
+    const users = await User.find({ status: 'approved' }).select('name lastSeenAt').sort({ name: 1 });
+    res.json({ members: users.map((user) => ({
+      id: String(user._id), name: user.name, lastSeenAt: user.lastSeenAt || null,
+    })) });
+  });
+
+  r.get('/chat/media', async (req, res) => {
+    const rows = await Message.find({
+      'media.0': { $exists: true },
+      deletedAt: null,
+      deletedFor: { $ne: req.user._id },
+    }).sort({ createdAt: -1 }).limit(200).populate('sender', 'name');
+    res.json({
+      media: rows.flatMap((message) => message.media.map((asset) => ({
+        ...asset.toObject(), member: { id: String(message.sender._id), name: message.sender.name },
+        createdAt: message.createdAt,
+      }))),
+    });
+  });
+
+  r.get('/chat/appearance', async (_req, res) => res.json(await getChatAppearance()));
+
+  r.put('/chat/appearance', async (req, res) => {
+    if (req.user.role !== 'admin') throw new AppError(403, 'Administrators only');
+    const preset = oneOf(req.body.preset, ['classic', 'lagoon', 'violet', 'sunset'], 'appearance preset');
+    const backgroundImage = req.body.backgroundImage == null ? null : text(req.body.backgroundImage, 1, 2000, 'Background image URL');
+    const saved = await ChatAppearance.findOneAndUpdate(
+      { _id: 'group' }, { preset, backgroundImage }, { upsert: true, new: true, runValidators: true },
+    );
+    const appearance = { preset: saved.preset, backgroundImage: saved.backgroundImage || null };
+    broadcastChatAppearance(appearance);
+    res.json(appearance);
+  });
+
+  r.post('/chat/link-preview', limit, async (req, res) => {
+    const url = text(req.body.url, 8, 2048, 'URL');
+    let parsed;
+    try { parsed = new URL(url); } catch { throw new AppError(400, 'Invalid URL'); }
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new AppError(400, 'Only web links are supported');
+    res.json({ preview: null });
   });
 
   r.post('/chat/uploads/signature', limit, async (req, res) => {
