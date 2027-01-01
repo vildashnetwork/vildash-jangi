@@ -8,7 +8,7 @@ import { Server } from 'socket.io';
 import { userFromToken } from './auth.js';
 import { createGateway } from './mesomb.js';
 import {
-  ChatAppearance, ContributionSlot, FundAccount, FundTransaction, Message, Payment,
+  ChatAppearance, ContributionSlot, FundAccount, FundTransaction, Message, PasskeyChallenge, Payment,
   PayoutSlot, PushToken, UploadPermit, User, WebPushSubscription,
 } from './models.js';
 import { configureWebPush, notifyUsers } from './notifications.js';
@@ -38,7 +38,7 @@ for (const legacyIndex of [
 }
 await Promise.all([
   User.init(), Payment.init(), ContributionSlot.init(), PayoutSlot.init(), FundAccount.init(),
-  FundTransaction.init(), PushToken.init(), UploadPermit.init(), ChatAppearance.init(),
+  FundTransaction.init(), PushToken.init(), UploadPermit.init(), ChatAppearance.init(), PasskeyChallenge.init(),
   WebPushSubscription.init(),
 ]);
 await migrateContributionSlots();

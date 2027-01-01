@@ -8,6 +8,7 @@
     "scheme": "vildash-jangi",
     "ios": {
       "supportsTablet": true,
+      "associatedDomains": ["webcredentials:vildash-jangi-web.onrender.com"],
       "infoPlist": {
         "NSCameraUsageDescription": "Vildash Network Jangi uses your camera for group video calls.",
         "NSMicrophoneUsageDescription": "Vildash Network Jangi uses your microphone for group video calls."

@@ -58,6 +58,31 @@ Native LiveKit calls need a custom development or production build (Expo Go does
 not include the WebRTC native module). Browser calls use LiveKit directly and need
 HTTPS plus camera and microphone permissions.
 
+## Passkey sign-in
+
+Members can enroll passkeys from **Profile** after confirming their password. After
+enrollment, sign-in requires a passkey; passwords are accepted only in the passkey
+recovery flow, which replaces the old passkeys and creates a new one before issuing
+an app session. Passkeys use the device's biometric or screen-lock prompt; biometric
+data never reaches this app or server. Existing sessions still expire after 30 days,
+but passkey-enabled accounts must unlock with their passkey on each app/browser
+reopen or return from the background.
+
+Configure `PASSKEY_RP_ID` as the web app's hostname and `PASSKEY_ORIGINS` as a
+comma-separated list of exact HTTPS web origins in the backend environment. For
+local web development, use `localhost` and the Expo web origin. Do not include
+paths or trailing slashes. Android additionally needs `PASSKEY_ANDROID_ORIGIN`
+set to `android:apk-key-hash:<base64url-sha256-signing-cert-hash>`; iOS uses the
+configured HTTPS origin.
+
+Native passkeys require the installed app and website to be associated. The iOS
+associated domain is configured for `vildash-jangi-web.onrender.com` in `app.json`.
+Before enabling native passkeys in production, publish valid
+`/.well-known/apple-app-site-association` and `/.well-known/assetlinks.json` files
+on that same website host using the Apple Developer Team ID and the Android app's
+release-signing certificate SHA-256 fingerprint. Then create a new native build.
+Passkey sign-in and recovery require HTTPS in production.
+
 ## How it works
 1. The first account to register becomes the administrator.
 2. Other people register and wait for the administrator to allow access.

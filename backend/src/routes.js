@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
-import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
+import {
+  admin, approved, checkPassword, hashPassword, signToken, signRecoveryToken,
+  signedIn, userFromRecoveryToken,
+} from './auth.js';
 import {
   AppError, assertCycleJoinable, contributionQuote, contributionRounds, currentCycleRound,
   DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, paidContributionCount,
@@ -8,7 +11,7 @@ import {
 } from './logic.js';
 import {
   Announcement, ChatAppearance, Cycle, FundAccount, FundTransaction, Message, Payment,
-  PushToken, Setting, UploadPermit, User, WebPushSubscription,
+  PasskeyChallenge, PushToken, Setting, UploadPermit, User, WebPushSubscription,
 } from './models.js';
 import { broadcastChatAppearance, chatMessageView, getChatAppearance } from './chatRealtime.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
@@ -21,10 +24,26 @@ import {
 import { createUploadSignature } from './cloudinaryUploads.js';
 import { getLinkPreview, LinkPreviewError } from './chatLinkPreview.js';
 import { createLiveKitParticipantToken } from './livekitToken.js';
+import {
+  authenticationOptions, consumeChallenge, registrationOptions, verifyAuthentication,
+  verifyRegistration, validatePasskeyPlatform,
+} from './passkeys.js';
 
 const publicUser = (u) => ({
   id: String(u._id), name: u.name, phone: u.phone, role: u.role, status: u.status, plan: u.plan || null,
+  passkeyRequired: Boolean(u.passkeyRequired),
+  passkeys: (u.passkeys || []).map((passkey) => ({
+    id: String(passkey._id),
+    createdAt: passkey.createdAt,
+    lastUsedAt: passkey.lastUsedAt || null,
+  })),
 });
+
+async function recoveryUser(req) {
+  const token = (req.headers.authorization || '').replace(/^Bearer /, '');
+  req.user = await userFromRecoveryToken(token);
+  return req.user;
+}
 
 const text = (value, min, max, label) => {
   const s = typeof value === 'string' ? value.trim() : '';
@@ -224,11 +243,73 @@ export function createRouter(gateway, { chatCallSessions } = {}) {
     if (!user || !(await checkPassword(String(req.body.password || ''), user.passwordHash))) {
       throw new AppError(401, 'Wrong number or password');
     }
+    if (user.passkeyRequired) throw new AppError(403, 'Use your passkey to sign in, or choose passkey recovery');
+    res.json({ token: signToken(user), user: publicUser(user) });
+  });
+
+  r.post('/auth/passkeys/login/options', limit, async (req, res) => {
+    const platform = validatePasskeyPlatform(req.body.platform);
+    const phone = normalizePhone(req.body.phone);
+    const user = await User.findOne({ phone });
+    if (!user || !user.passkeyRequired || !user.passkeys.length) {
+      throw new AppError(401, 'Could not sign in with that number and passkey');
+    }
+    if (user.status === 'suspended') throw new AppError(403, 'This account is suspended');
+    res.json(await authenticationOptions(user, platform));
+  });
+
+  r.post('/auth/passkeys/login/verify', limit, async (req, res) => {
+    const challenge = await consumeChallenge(req.body.challengeId, 'login');
+    const user = await User.findById(challenge.user);
+    if (!user || user.status === 'suspended') throw new AppError(401, 'Passkey authentication failed');
+    await verifyAuthentication(user, challenge, req.body.response);
+    res.json({ token: signToken(user), user: publicUser(user) });
+  });
+
+  r.post('/auth/passkeys/recovery', limit, async (req, res) => {
+    const phone = normalizePhone(req.body.phone);
+    const user = await User.findOne({ phone }).select('+passwordHash');
+    if (!user || !(await checkPassword(String(req.body.password || ''), user.passwordHash))) {
+      throw new AppError(401, 'Wrong number or password');
+    }
+    if (!user.passkeyRequired) throw new AppError(409, 'This account does not need passkey recovery');
+    if (user.status === 'suspended') throw new AppError(403, 'This account is suspended');
+    res.json({ recoveryToken: signRecoveryToken(user) });
+  });
+
+  r.post('/auth/passkeys/recovery/options', limit, async (req, res) => {
+    const user = await recoveryUser(req);
+    if (!user.passkeyRequired) throw new AppError(409, 'Passkey recovery is not enabled for this account');
+    const platform = validatePasskeyPlatform(req.body.platform);
+    res.json(await registrationOptions(user, 'recovery', platform));
+  });
+
+  r.post('/auth/passkeys/recovery/verify', limit, async (req, res) => {
+    const user = await recoveryUser(req);
+    const challenge = await consumeChallenge(req.body.challengeId, 'recovery');
+    if (String(challenge.user) !== String(user._id)) throw new AppError(401, 'Passkey recovery session expired');
+    await verifyRegistration(user, challenge, req.body.response);
     res.json({ token: signToken(user), user: publicUser(user) });
   });
 
   r.use(signedIn);
   r.get('/me', (req, res) => res.json(publicUser(req.user)));
+
+  r.post('/auth/passkeys/register/options', limit, async (req, res) => {
+    const platform = validatePasskeyPlatform(req.body.platform);
+    const user = await User.findById(req.user._id).select('+passwordHash');
+    if (!user || !(await checkPassword(String(req.body.password || ''), user.passwordHash))) {
+      throw new AppError(401, 'Confirm your password to add a passkey');
+    }
+    res.json(await registrationOptions(user, 'register', platform));
+  });
+
+  r.post('/auth/passkeys/register/verify', limit, async (req, res) => {
+    const challenge = await consumeChallenge(req.body.challengeId, 'register');
+    if (String(challenge.user) !== String(req.user._id)) throw new AppError(401, 'Passkey setup session expired');
+    await verifyRegistration(req.user, challenge, req.body.response);
+    res.json(publicUser(req.user));
+  });
 
   r.post('/notifications/token', async (req, res) => {
     const token = text(req.body.token, 10, 220, 'Push token');

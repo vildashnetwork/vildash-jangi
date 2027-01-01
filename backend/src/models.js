@@ -15,6 +15,25 @@ export const User = model('User', new Schema({
   plan,
   lastSeenAt: Date,
   tokenVersion: { type: Number, default: 0 },
+  passkeyRequired: { type: Boolean, default: false },
+  passkeys: [{
+    credentialId: { type: String, required: true },
+    publicKey: { type: String, required: true },
+    counter: { type: Number, required: true, default: 0 },
+    transports: { type: [String], default: [] },
+    createdAt: { type: Date, default: Date.now },
+    lastUsedAt: Date,
+  }],
+}, { timestamps: true }));
+User.schema.index({ 'passkeys.credentialId': 1 }, { unique: true, sparse: true });
+
+export const PasskeyChallenge = model('PasskeyChallenge', new Schema({
+  challengeId: { type: String, required: true, unique: true },
+  challenge: { type: String, required: true },
+  user: ref('User'),
+  purpose: { type: String, enum: ['register', 'login', 'recovery'], required: true },
+  platform: { type: String, enum: ['web', 'android', 'ios'], required: true },
+  expiresAt: { type: Date, required: true, expires: 0 },
 }, { timestamps: true }));
 
 // _id "admin" records the first administrator; _id "amounts" holds the two prices.

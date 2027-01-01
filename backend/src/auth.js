@@ -21,18 +21,31 @@ export async function checkPassword(password, stored) {
 export const signToken = (user) =>
   jwt.sign({ sub: String(user._id), v: user.tokenVersion }, process.env.JWT_SECRET, { expiresIn: '30d' });
 
+export const signRecoveryToken = (user) =>
+  jwt.sign(
+    { sub: String(user._id), v: user.tokenVersion, scope: 'passkey-recovery' },
+    process.env.JWT_SECRET,
+    { expiresIn: '5m' },
+  );
+
 /** Reads the user on every call, so suspension takes effect immediately. */
-export async function userFromToken(token) {
+async function userFromScopedToken(token, scope) {
   let payload;
   try {
     payload = jwt.verify(token, process.env.JWT_SECRET, { algorithms: ['HS256'] });
   } catch {
     throw new AppError(401, 'Please sign in again');
   }
+  if (payload.scope !== scope) throw new AppError(401, 'Please sign in again');
   const user = await User.findById(payload.sub);
-  if (!user || user.tokenVersion !== payload.v) throw new AppError(401, 'Please sign in again');
+  if (!user || user.tokenVersion !== payload.v || user.status === 'suspended') {
+    throw new AppError(401, 'Please sign in again');
+  }
   return user;
 }
+
+export const userFromToken = (token) => userFromScopedToken(token, undefined);
+export const userFromRecoveryToken = (token) => userFromScopedToken(token, 'passkey-recovery');
 
 export async function signedIn(req, _res, next) {
   req.user = await userFromToken((req.headers.authorization || '').replace(/^Bearer /, ''));

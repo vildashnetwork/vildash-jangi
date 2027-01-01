@@ -29,14 +29,15 @@ export async function saveToken(value) {
   }
 }
 
-export async function api(path, { method = 'GET', body } = {}) {
+export async function api(path, { method = 'GET', body, authToken } = {}) {
+  const requestToken = authToken ?? token;
   let response;
   try {
     response = await fetch(`${BASE_URL}/api${path}`, {
       method,
       headers: {
         'Content-Type': 'application/json',
-        ...(token && { Authorization: `Bearer ${token}` }),
+        ...(requestToken && { Authorization: `Bearer ${requestToken}` }),
       },
       body: body && JSON.stringify(body),
     });
@@ -44,7 +45,7 @@ export async function api(path, { method = 'GET', body } = {}) {
     throw new Error('No connection to the server');
   }
   const data = await response.json().catch(() => ({}));
-  if (response.status === 401 && token) {
+  if (response.status === 401 && requestToken && requestToken === token) {
     await saveToken(null);
     onSignedOut();
   }

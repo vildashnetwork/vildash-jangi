@@ -2,12 +2,15 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { api } from '../api';
+import { createPasskey, getPasskeyPlatform, supportsPasskeys } from '../passkeys';
+import { signInWithPasskey as authenticateAccountWithPasskey } from '../passkey-flow';
 import { useThemeColors } from '../theme';
 import { Button, Card, Field, Heading, Screen, useAction } from '../ui';
 
 export default function AuthScreen({ onSignedIn }) {
   const palette = useThemeColors();
   const [joining, setJoining] = useState(false);
+  const [passwordMode, setPasswordMode] = useState(false);
   const [name, setName] = useState('');
   const [phone, setPhone] = useState(() => (
     Platform.OS === 'web' && typeof window !== 'undefined'
@@ -22,9 +25,33 @@ export default function AuthScreen({ onSignedIn }) {
     if (Platform.OS === 'web') window.localStorage.setItem('login-phone', value);
   };
 
-  const submit = () => run(async () => {
+  const submitPassword = () => run(async () => {
     const path = joining ? '/auth/register' : '/auth/login';
     const result = await api(path, { method: 'POST', body: { name, phone, password } });
+    await onSignedIn(result);
+  });
+
+  const signInWithPasskey = () => run(async () => {
+    await onSignedIn(await authenticateAccountWithPasskey(phone));
+  });
+
+  const recoverPasskey = () => run(async () => {
+    if (!supportsPasskeys()) throw new Error('Passkeys are not supported on this device or browser.');
+    const { recoveryToken } = await api('/auth/passkeys/recovery', {
+      method: 'POST',
+      body: { phone, password },
+    });
+    const { challengeId, options } = await api('/auth/passkeys/recovery/options', {
+      method: 'POST',
+      body: { platform: getPasskeyPlatform() },
+      authToken: recoveryToken,
+    });
+    const response = await createPasskey(options);
+    const result = await api('/auth/passkeys/recovery/verify', {
+      method: 'POST',
+      authToken: recoveryToken,
+      body: { challengeId, response },
+    });
     await onSignedIn(result);
   });
 
@@ -47,9 +74,36 @@ export default function AuthScreen({ onSignedIn }) {
           <Heading>{joining ? 'Create your account' : 'Sign in to your account'}</Heading>
           {joining && <Field label="Full name" value={name} onChangeText={setName} autoComplete="name" />}
           <Field label="Mobile Money number" value={phone} onChangeText={updatePhone} keyboardType="phone-pad" placeholder="6XXXXXXXX" />
-          <Field label="Password (8 characters or more)" value={password} onChangeText={setPassword} secureTextEntry />
-          <Button title={joining ? 'Create account' : 'Sign in'} onPress={submit} busy={busy} />
-          <Button outline title={joining ? 'I already have an account' : 'Create a new account'} onPress={() => setJoining(!joining)} />
+          {joining || passwordMode ? (
+            <Field label="Password (8 characters or more)" value={password} onChangeText={setPassword} secureTextEntry />
+          ) : null}
+          {!joining && !passwordMode && (
+            <Button title="Sign in with passkey" onPress={signInWithPasskey} busy={busy} />
+          )}
+          {joining || passwordMode ? (
+            <Button title={joining ? 'Create account' : 'Sign in with password'} onPress={submitPassword} busy={busy} />
+          ) : null}
+          {!joining && passwordMode && (
+            <Button outline title="Recover passkey with password" onPress={recoverPasskey} busy={busy} />
+          )}
+          <Button
+            outline
+            title={joining ? 'I already have an account' : passwordMode ? 'Use a passkey' : 'Use password or recover passkey'}
+            onPress={() => {
+              if (joining) {
+                setJoining(false);
+                setPasswordMode(false);
+              } else {
+                setPasswordMode(!passwordMode);
+              }
+            }}
+          />
+          {!joining && (
+            <Button outline title="Create a new account" onPress={() => {
+              setJoining(true);
+              setPasswordMode(false);
+            }} />
+          )}
         </Card>
       </Screen>
     </KeyboardAvoidingView>
