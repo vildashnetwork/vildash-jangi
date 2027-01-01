@@ -29,6 +29,7 @@ export const Cycle = model('Cycle', new Schema({
   status: { type: String, enum: ['open', 'active', 'completed', 'archived'], default: 'open' },
   amounts, // copied at creation so later price changes never alter a running cycle
   turns: Number,
+  payoutIntervalMonths: Number,
   members: [{
     _id: false,
     user: ref('User'),
@@ -46,6 +47,10 @@ const paymentSchema = new Schema({
   user: ref('User'),
   round: { type: Number, required: true },
   amount: { type: Number, required: true },
+  contributionAmount: { type: Number, min: 0 },
+  serviceFee: { type: Number, min: 0, default: 0 },
+  lateDays: { type: Number, min: 0, default: 0 },
+  lateFee: { type: Number, min: 0, default: 0 },
   phone: String,
   service: { type: String, enum: ['MTN', 'ORANGE', 'CASH'] },
   reference: { type: String, required: true, unique: true },

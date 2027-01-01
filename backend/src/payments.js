@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { AppError, normalizePhone, payoutAmount } from './logic.js';
+import { AppError, contributionQuote, normalizePhone, payoutAmount, roundDueDate, validateCycleStart } from './logic.js';
 import { Cycle, Payment, User } from './models.js';
 
 async function reserve(fields) {
@@ -58,17 +58,25 @@ export async function payContribution(gateway, { cycle, user, phone, service }) 
   if (cycle.status !== 'active') throw new AppError(409, 'Payments open when the cycle starts');
   const me = cycle.members.find((m) => String(m.user) === String(user._id));
   if (!me) throw new AppError(403, 'You are not in this cycle');
+  const { turns } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
+  if (turns !== cycle.turns) throw new AppError(409, 'The payout roster changed; ask the administrator to confirm the cycle before paying.');
   const done = await Payment.find({ cycle: cycle._id, user: user._id, direction: 'in', status: 'success' });
   const paid = new Set(done.map((p) => p.round));
   let round = 1;
   while (paid.has(round)) round += 1;
-  if (round > cycle.turns) throw new AppError(409, 'You have paid every round');
+  if (round > cycle.months) throw new AppError(409, 'You have paid every monthly contribution');
+  const dueDate = roundDueDate(cycle.startDate, cycle.frequency, round);
+  const quote = contributionQuote(cycle.amounts[me.plan], dueDate);
   const payment = await reserve({
     direction: 'in',
     cycle: cycle._id,
     user: user._id,
     round,
-    amount: cycle.amounts[me.plan],
+    amount: quote.total,
+    contributionAmount: quote.amount,
+    serviceFee: quote.serviceFee,
+    lateDays: quote.lateDays,
+    lateFee: quote.lateFee,
     phone: normalizePhone(phone),
     service,
   });
@@ -79,6 +87,8 @@ export async function payContribution(gateway, { cycle, user, phone, service }) 
 export async function payOut(gateway, { cycle, userId, method, service, note }) {
   if (cycle.status !== 'active') throw new AppError(409, 'This cycle is not active');
   if (cycle.members.some((m) => !m.position)) throw new AppError(409, 'Every member needs a position first');
+  const { turns, payoutIntervalMonths } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
+  if (turns !== cycle.turns) throw new AppError(409, 'The payout roster changed; confirm the cycle before issuing payouts.');
   const member = cycle.members.find((m) => String(m.user) === String(userId));
   if (!member) throw new AppError(404, 'Member not in this cycle');
   const round = member.position;
@@ -89,11 +99,14 @@ export async function payOut(gateway, { cycle, userId, method, service, note }) 
     cycle: cycle._id, direction: 'out', status: 'success', round: { $lt: round },
   });
   if (earlierPaid < earlier.length) throw new AppError(409, 'Pay the earlier turns first');
+  const payoutMonth = round * payoutIntervalMonths;
   const collected = await Payment.countDocuments({
-    cycle: cycle._id, direction: 'in', status: 'success', round: { $lte: round },
+    cycle: cycle._id, direction: 'in', status: 'success', round: { $lte: payoutMonth },
   });
-  const expected = cycle.members.length * round;
-  if (collected < expected) throw new AppError(409, `Still missing ${expected - collected} contribution(s)`);
+  const expected = cycle.members.length * payoutMonth;
+  if (collected < expected) {
+    throw new AppError(409, `Payout turn ${round} opens after month ${payoutMonth}; still missing ${expected - collected} monthly contribution(s).`);
+  }
 
   // No more reshuffling once money starts going out.
   if (cycle.members.some((m) => !m.locked)) {
@@ -107,7 +120,7 @@ export async function payOut(gateway, { cycle, userId, method, service, note }) 
     cycle: cycle._id,
     user: userId,
     round,
-    amount: payoutAmount(member.plan, cycle.amounts, cycle.turns),
+    amount: payoutAmount(member.plan, cycle.amounts, cycle.months),
     phone: user.phone,
     service: method === 'cash' ? 'CASH' : service,
     note,

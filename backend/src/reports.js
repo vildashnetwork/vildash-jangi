@@ -2,7 +2,8 @@ import { AppError } from './logic.js';
 
 const columns = [
   'Reference', 'Created at', 'Member', 'Phone', 'Direction', 'Status',
-  'Payment network', 'Cycle', 'Round', 'Amount FCFA', 'Note',
+  'Payment network', 'Cycle', 'Round', 'Contribution FCFA', 'MeSomb fee FCFA',
+  'Late days', 'Late fine FCFA', 'Total amount FCFA', 'Note',
 ];
 
 export function reportDateRange(fromValue, toValue) {
@@ -41,6 +42,10 @@ export function paymentCsv(payment) {
     payment.service,
     payment.cycle?.name,
     payment.round,
+    payment.contributionAmount ?? (payment.direction === 'in' ? payment.amount : ''),
+    payment.serviceFee || 0,
+    payment.lateDays || 0,
+    payment.lateFee || 0,
     payment.amount,
     payment.note,
   ].map(csvCell).join(',');

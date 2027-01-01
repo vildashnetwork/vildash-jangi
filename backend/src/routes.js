@@ -2,8 +2,8 @@ import { Router } from 'express';
 import rateLimit from 'express-rate-limit';
 import { admin, approved, checkPassword, hashPassword, signToken, signedIn } from './auth.js';
 import {
-  AppError, assertCycleJoinable, calculateMonthRange, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone,
-  payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
+  AppError, assertCycleJoinable, contributionQuote, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone,
+  parseMonthRange, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from './logic.js';
 import { Announcement, Cycle, FundTransaction, Message, Payment, PushToken, Setting, UploadPermit, User } from './models.js';
 import { payContribution, payOut, refresh, settle } from './payments.js';
@@ -83,11 +83,53 @@ async function cycleView(cycle, viewer, currentCycleId) {
       locked: m.locked,
       paidRounds: mine.filter((p) => p.direction === 'in' && p.status === 'success').length,
       payoutStatus: mine.find((p) => p.direction === 'out')?.status || null,
-      payout: cycle.turns ? payoutAmount(m.plan, cycle.amounts, cycle.turns) : null,
+      payout: cycle.months ? payoutAmount(m.plan, cycle.amounts, cycle.months) : null,
     };
   });
+  const fullMembers = cycle.members.filter((member) => member.plan === 'FULL').length;
+  const halfMembers = cycle.members.filter((member) => member.plan === 'HALF').length;
+  const halfGroupSize = halvesPerTurn(cycle.amounts);
+  const actualTurns = fullMembers + halfMembers / halfGroupSize;
+  const halfRosterComplete = halfMembers % halfGroupSize === 0;
+  const hasDuration = Number.isInteger(cycle.months) && cycle.months > 0;
+  const rosterReady = hasDuration
+    && halfRosterComplete
+    && actualTurns > 0
+    && cycle.months % actualTurns === 0;
+  const projected = projectedTurns(cycle.members, cycle.amounts);
+  const estimatedPayoutIntervalMonths = hasDuration && projected > 0 && cycle.months % projected === 0
+    ? cycle.months / projected
+    : null;
+  const payoutIntervalMonths = cycle.payoutIntervalMonths
+    || (rosterReady ? cycle.months / actualTurns : estimatedPayoutIntervalMonths);
   const me = members.find((m) => m.id === String(viewer._id)) || null;
-  const nextRound = me && cycle.turns && me.paidRounds < cycle.turns ? me.paidRounds + 1 : null;
+  const nextRound = me && cycle.months && me.paidRounds < cycle.months ? me.paidRounds + 1 : null;
+  const dueDate = nextRound ? roundDueDate(cycle.startDate, cycle.frequency, nextRound) : null;
+  const quote = nextRound ? contributionQuote(cycle.amounts[me.plan], dueDate) : null;
+  for (const member of members) {
+    member.payoutAfterMonth = member.position && payoutIntervalMonths
+      ? member.position * payoutIntervalMonths
+      : null;
+    member.payoutDate = member.payoutAfterMonth
+      ? roundDueDate(cycle.startDate, cycle.frequency, member.payoutAfterMonth)
+      : null;
+    if (member.payoutAfterMonth) {
+      const collected = payments.filter((payment) =>
+        payment.direction === 'in'
+        && payment.status === 'success'
+        && payment.round <= member.payoutAfterMonth).length;
+      const expected = members.length * member.payoutAfterMonth;
+      const earlierMembers = cycle.members.filter((candidate) =>
+        candidate.position && candidate.position < member.position).length;
+      const earlierPayouts = payments.filter((payment) =>
+        payment.direction === 'out'
+        && payment.status === 'success'
+        && payment.round < member.position).length;
+      member.payoutReady = collected >= expected && earlierPayouts >= earlierMembers;
+    } else {
+      member.payoutReady = false;
+    }
+  }
   return {
     id: String(cycle._id),
     name: cycle.name,
@@ -97,9 +139,12 @@ async function cycleView(cycle, viewer, currentCycleId) {
     startDate: cycle.startDate,
     endDate: cycle.endDate || null,
     months: cycle.months || null,
-    projectedTurns: projectedTurns(cycle.members, cycle.amounts),
-    fullMembers: cycle.members.filter((member) => member.plan === 'FULL').length,
-    halfMembers: cycle.members.filter((member) => member.plan === 'HALF').length,
+    projectedTurns: projected,
+    estimatedPayoutIntervalMonths,
+    payoutIntervalMonths: cycle.payoutIntervalMonths || null,
+    rosterReady,
+    fullMembers,
+    halfMembers,
     isCurrent: currentCycleId ? String(cycle._id) === String(currentCycleId) : false,
     status: cycle.status,
     amounts: cycle.amounts,
@@ -108,8 +153,8 @@ async function cycleView(cycle, viewer, currentCycleId) {
     me,
     nextDue: nextRound && {
       round: nextRound,
-      date: roundDueDate(cycle.startDate, cycle.frequency, nextRound),
-      amount: cycle.amounts[me.plan],
+      date: dueDate,
+      ...quote,
     },
   };
 }
@@ -225,13 +270,12 @@ export function createRouter(gateway) {
     }));
     if (!mine) proposedMembers.push({ plan: req.user.plan });
     if (active) {
-      cycle.turns = validateCycleStart(proposedMembers, cycle.amounts);
-      const range = calculateMonthRange(cycle.startMonth || cycle.startDate.toISOString().slice(0, 7), cycle.turns);
-      cycle.startMonth = range.startMonth;
-      cycle.endMonth = range.endMonth;
-      cycle.startDate = range.startDate;
-      cycle.endDate = range.endDate;
-      cycle.months = range.months;
+      const turns = projectedTurns(proposedMembers, cycle.amounts);
+      if (!cycle.months || cycle.months % turns !== 0) {
+        throw new AppError(409, `The ${cycle.months || 'selected'}-month cycle cannot be split evenly across ${turns} payout turns. Adjust the cycle months or roster.`);
+      }
+      cycle.turns = turns;
+      cycle.payoutIntervalMonths = cycle.months / turns;
     }
     if (mine) mine.plan = req.user.plan;
     else cycle.members.push({ user: req.user._id, plan: req.user.plan });
@@ -243,6 +287,9 @@ export function createRouter(gateway) {
     const cycle = await findCycle(req.params.id);
     const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'active') throw new AppError(409, 'The draw opens when the cycle starts');
+    const { turns, payoutIntervalMonths } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
+    if (cycle.turns !== turns) cycle.turns = turns;
+    cycle.payoutIntervalMonths = payoutIntervalMonths;
     drawTurn(cycle.members, req.user._id, cycle.amounts, cycle.turns);
     await cycle.save(); // fails if someone else drew at the same moment
     res.json(await cycleView(cycle, req.user, current._id));
@@ -384,8 +431,7 @@ export function createRouter(gateway) {
     const selectedAdminPlan = req.body.adminPlan || req.user.plan;
     if (!selectedAdminPlan) throw new AppError(409, 'Choose your full or half name before creating the cycle.');
     const adminPlan = oneOf(selectedAdminPlan, ['FULL', 'HALF'], 'your Jangi name');
-    const startMonth = req.body.startMonth;
-    const { startDate } = calculateMonthRange(startMonth, 1);
+    const range = parseMonthRange(req.body.startMonth, req.body.endMonth);
     const amounts = await getAmounts();
     const session = await Cycle.startSession();
     let cycle;
@@ -406,8 +452,7 @@ export function createRouter(gateway) {
         [cycle] = await Cycle.create([{
           name,
           frequency: 'monthly',
-          startMonth,
-          startDate,
+          ...range,
           amounts,
           members: [{ user: req.user._id, plan: adminPlan }],
         }], { session });
@@ -434,14 +479,9 @@ export function createRouter(gateway) {
     }
     const adminPlan = existingAdmin?.plan || oneOf(selectedAdminPlan, ['FULL', 'HALF'], 'your Jangi name');
     if (!existingAdmin) cycle.members.push({ user: req.user._id, plan: adminPlan });
-    const turns = validateCycleStart(cycle.members, cycle.amounts);
-    const range = calculateMonthRange(cycle.startMonth || cycle.startDate.toISOString().slice(0, 7), turns);
+    const { turns, payoutIntervalMonths } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
     cycle.turns = turns;
-    cycle.months = range.months;
-    cycle.startMonth = range.startMonth;
-    cycle.endMonth = range.endMonth;
-    cycle.startDate = range.startDate;
-    cycle.endDate = range.endDate;
+    cycle.payoutIntervalMonths = payoutIntervalMonths;
     cycle.status = 'active';
     req.user.plan = adminPlan;
     await req.user.save();
@@ -461,6 +501,9 @@ export function createRouter(gateway) {
     const cycle = await findCycle(req.params.id);
     const current = await assertCurrentCycle(cycle);
     if (cycle.status !== 'active') throw new AppError(409, 'Start the cycle first');
+    const { turns, payoutIntervalMonths } = validateCycleStart(cycle.members, cycle.amounts, cycle.months);
+    cycle.turns = turns;
+    cycle.payoutIntervalMonths = payoutIntervalMonths;
     for (const m of cycle.members.filter((x) => !x.position)) {
       drawTurn(cycle.members, m.user, cycle.amounts, cycle.turns);
     }

@@ -44,18 +44,19 @@ testing them. The generated EAS project ID must be present in `app.json`.
 ## How it works
 1. The first account to register becomes the administrator.
 2. Other people register and wait for the administrator to allow access.
-3. Members choose a full name (2,000 FCFA per round) or a half name (100 FCFA per round).
-4. The administrator creates one current monthly cycle by choosing its start month; the number of payout months and end month are calculated automatically from the final roster when the cycle starts. Creating a replacement archives the previous open cycle. An active cycle must finish its payouts before a replacement can be created.
-5. Approved members join the current cycle before it starts. If it has started, members may still join until the first draw or payment, and the term is recalculated from the updated roster; the roster locks afterward. Twenty half names share one full-name turn.
+3. Members choose a full name (2,000 FCFA per monthly contribution) or a half name (100 FCFA per monthly contribution).
+4. The administrator creates one current monthly cycle by choosing its start and end months. Creating a replacement archives the previous open cycle. An active cycle must finish its payouts before a replacement can be created.
+5. Approved members join the current cycle before it starts. If it has started, members may still join until the first draw or payment, and payout intervals recalculate from the updated roster; the roster locks afterward. The cycle duration must divide evenly by the payout turns. For example, 3 full names across 12 months means one payout every 4 months and 24,000 FCFA per full name; 60 half names have the same 3 turns, with 1,200 FCFA per half name. Twenty half names share one full-name turn.
 6. Members draw a server-assigned turn using the animated shuffle card and may reshuffle once before locking their position.
-7. Members pay each round by MTN MoMo or Orange Money through MeSomb.
-8. The administrator records or sends each payout after the required contributions arrive.
-9. Approved members can use the live group chat, share photos and files, and record voice messages in the mobile app.
-10. Administrators can export transaction CSV reports for a selected date range.
-11. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
-12. Push notifications are sent for approvals, announcements, and new group messages; group announcements are also available from the in-app notifications bell. Light/dark appearance is saved on the device.
+7. Monthly contributions are due by the 27th. The MeSomb charge is calculated at 100 FCFA per 1,000 FCFA of contribution; a 100 FCFA daily late fine starts on the 28th and accrues until that round is paid. The app shows the contribution, charge, fine, and total before requesting payment.
+8. Members pay each round by MTN MoMo or Orange Money through MeSomb.
+9. The administrator records or sends each payout after the required contributions arrive.
+10. Approved members can use the live group chat, share photos and files, and record voice messages in the mobile app.
+11. Administrators can export transaction CSV reports for a selected date range.
+12. Members can contribute to personal savings or the separate assistance pool. Savings withdrawals are automatically sent to the member's registered number only when their available balance covers the request; assistance payouts are not enabled.
+13. Push notifications are sent for approvals, announcements, and new group messages; group announcements are also available from the in-app notifications bell. Light/dark appearance is saved on the device.
 
-Every member collects exactly what they pay in over the cycle.
+Each member's total cycle contributions match their scheduled payout; MeSomb charges and late fines are additional payment costs.
 
 ## Before real money
 - Confirm the MeSomb calls in `backend/src/mesomb.js` against your working integration and the SDK docs.
@@ -66,4 +67,4 @@ Every member collects exactly what they pay in over the cycle.
 - Check the legal rules that apply to collecting and holding members' money in Cameroon.
 
 ## Not included yet
-Late fees (disabled), Google sign-in, live calls, assistance payouts, app icon.
+Google sign-in, live calls, assistance payouts, app icon.

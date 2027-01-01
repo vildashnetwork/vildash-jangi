@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  assertCycleJoinable, assertWithdrawable, calculateMonthRange, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
+  assertCycleJoinable, assertWithdrawable, contributionQuote, countMonthsInclusive, countTurns, DEFAULT_AMOUNTS, drawTurn, halvesPerTurn, lateDaysPastDue, normalizePhone, openTurns, parseMonthRange, paymentOutcome, payoutAmount, projectedTurns, roundDueDate, validateCycleStart,
 } from '../src/logic.js';
 import { csvCell, paymentCsv, reportDateRange } from '../src/reports.js';
 
@@ -15,10 +15,11 @@ test('turns and payouts balance: money in equals money out', () => {
   assert.deepEqual(amounts, { FULL: 2000, HALF: 100 });
   const k = halvesPerTurn(amounts);
   const members = roster(3, k * 2);
-  const turns = countTurns(members, amounts);
-  const moneyIn = members.reduce((sum, m) => sum + amounts[m.plan] * turns, 0);
-  const moneyOut = members.reduce((sum, m) => sum + payoutAmount(m.plan, amounts, turns), 0);
+  const { turns, payoutIntervalMonths } = validateCycleStart(members, amounts, 10);
+  const moneyIn = members.reduce((sum, m) => sum + amounts[m.plan] * 10, 0);
+  const moneyOut = members.reduce((sum, m) => sum + payoutAmount(m.plan, amounts, 10), 0);
   assert.equal(turns, 5);
+  assert.equal(payoutIntervalMonths, 2);
   assert.equal(moneyIn, moneyOut);
 });
 
@@ -41,19 +42,22 @@ test('month ranges are inclusive and projected turns account for partial half-na
   assert.throws(() => parseMonthRange('2027-13', '2028-01'), /valid month/);
 });
 
-test('cycle duration is calculated from payout turns starting at the selected month', () => {
-  const twoTurns = calculateMonthRange('2027-11', 2);
-  assert.equal(twoTurns.months, 2);
-  assert.equal(twoTurns.endMonth, '2027-12');
-  assert.equal(twoTurns.startDate.toISOString(), '2027-11-01T00:00:00.000Z');
-  assert.equal(twoTurns.endDate.toISOString(), '2027-12-31T23:59:59.999Z');
-  const oneYearPlus = calculateMonthRange('2027-11', 14);
-  assert.equal(oneYearPlus.endMonth, '2028-12');
-  assert.equal(validateCycleStart(roster(0, 20), amounts), 1);
-  assert.equal(validateCycleStart(roster(2, 0), amounts), 2);
-  assert.throws(() => validateCycleStart(roster(1, 0), amounts), /at least two members/);
-  assert.throws(() => validateCycleStart(roster(1, 20), amounts), /Half names must be a multiple/);
-  assert.throws(() => calculateMonthRange('2027-01', 0), /at least one payout month/);
+test('payout turns are spaced evenly across the selected cycle months', () => {
+  const range = parseMonthRange('2027-01', '2027-12');
+  assert.equal(range.months, 12);
+  const full = validateCycleStart(roster(3, 0), amounts, range.months);
+  assert.deepEqual(full, { turns: 3, payoutIntervalMonths: 4 });
+  assert.equal(payoutAmount('FULL', amounts, range.months), 24000);
+
+  const half = validateCycleStart(roster(0, 60), amounts, range.months);
+  assert.deepEqual(half, { turns: 3, payoutIntervalMonths: 4 });
+  assert.equal(payoutAmount('HALF', amounts, range.months), 1200);
+  assert.equal(20 * payoutAmount('HALF', amounts, range.months), 24000);
+  assert.equal(60 * payoutAmount('HALF', amounts, range.months), 72000);
+
+  assert.throws(() => validateCycleStart(roster(1, 0), amounts, 12), /at least two members/);
+  assert.throws(() => validateCycleStart(roster(1, 2), amounts, 12), /Half names must be a multiple/);
+  assert.throws(() => validateCycleStart(roster(5, 0), amounts, 12), /cannot be split evenly/);
 });
 
 test('members can join an active cycle only before its first draw or payment', () => {
@@ -89,9 +93,23 @@ test('only one reshuffle is allowed', () => {
   assert.throws(() => drawTurn(members, 'f0', amounts, 4));
 });
 
-test('monthly due dates clamp to the end of short months', () => {
-  assert.equal(roundDueDate('2027-01-31', 'monthly', 2).toISOString().slice(0, 10), '2027-02-28');
+test('monthly due dates are the 27th and contribution quotes include charges and late fines', () => {
+  const due = roundDueDate('2027-01-01', 'monthly', 1);
+  assert.equal(due.toISOString().slice(0, 10), '2027-01-27');
+  assert.equal(roundDueDate('2027-01-31', 'monthly', 2).toISOString().slice(0, 10), '2027-02-27');
   assert.equal(roundDueDate('2027-01-01', 'weekly', 3).toISOString().slice(0, 10), '2027-01-15');
+  assert.equal(lateDaysPastDue(due, '2027-01-27T22:59:59.000Z'), 0);
+  assert.equal(lateDaysPastDue(due, '2027-01-27T23:00:00.000Z'), 1);
+  assert.equal(lateDaysPastDue(due, '2027-01-29T11:00:00.000Z'), 2);
+  assert.deepEqual(contributionQuote(1000, due, '2027-01-27T23:00:00.000Z'), {
+    amount: 1000,
+    serviceFee: 100,
+    lateDays: 1,
+    lateFee: 100,
+    total: 1200,
+  });
+  assert.equal(contributionQuote(2000, due, '2027-01-27T22:00:00.000Z').total, 2200);
+  assert.equal(contributionQuote(100, due, '2027-01-27T22:00:00.000Z').serviceFee, 10);
 });
 
 test('phone numbers and payment replies', () => {

@@ -2,6 +2,8 @@
 import { randomInt } from 'node:crypto';
 
 export const DEFAULT_AMOUNTS = Object.freeze({ FULL: 2000, HALF: 100 });
+export const MESOMB_FEE_PER_THOUSAND = 100;
+export const LATE_FEE_PER_DAY = 100;
 
 export class AppError extends Error {
   constructor(status, message) {
@@ -68,20 +70,14 @@ export function parseMonthRange(startMonth, endMonth) {
   };
 }
 
-export function calculateMonthRange(startMonth, months) {
-  if (!Number.isInteger(months) || months < 1) throw new AppError(400, 'The cycle must have at least one payout month');
-  const start = parseCalendarMonth(startMonth);
-  const endIndex = start.year * 12 + start.month - 1 + months - 1;
-  const endYear = Math.floor(endIndex / 12);
-  const endMonthNumber = endIndex % 12 + 1;
-  if (endYear > 9999) throw new AppError(400, 'The calculated cycle end is outside the supported date range');
-  const endMonth = `${String(endYear).padStart(4, '0')}-${String(endMonthNumber).padStart(2, '0')}`;
-  return parseMonthRange(startMonth, endMonth);
-}
-
-export function validateCycleStart(members, amounts) {
+export function validateCycleStart(members, amounts, months) {
   if (members.length < 2) throw new AppError(409, 'A Jangi cycle needs at least two members');
-  return countTurns(members, amounts);
+  if (!Number.isInteger(months) || months < 1) throw new AppError(409, 'Choose a cycle start and end month first');
+  const turns = countTurns(members, amounts);
+  if (months % turns !== 0) {
+    throw new AppError(409, `The ${months}-month cycle cannot be split evenly across ${turns} payout turns. Adjust the cycle months or roster.`);
+  }
+  return { turns, payoutIntervalMonths: months / turns };
 }
 
 export function assertCycleJoinable(status, members, hasPayments) {
@@ -91,8 +87,8 @@ export function assertCycleJoinable(status, members, hasPayments) {
   }
 }
 
-/** What a member collects on their turn: exactly what they pay over the whole cycle. */
-export const payoutAmount = (plan, amounts, turns) => amounts[plan] * turns;
+/** Each member collects their monthly contribution multiplied by the full cycle term. */
+export const payoutAmount = (plan, amounts, months) => amounts[plan] * months;
 
 /** Turn numbers this member can take without making it impossible for others to finish. */
 export function openTurns(members, userId, amounts, turns) {
@@ -136,13 +132,47 @@ export function roundDueDate(startDate, frequency, round) {
   if (frequency === 'daily') d.setUTCDate(d.getUTCDate() + step);
   else if (frequency === 'weekly') d.setUTCDate(d.getUTCDate() + 7 * step);
   else {
-    const day = d.getUTCDate();
     d.setUTCDate(1);
     d.setUTCMonth(d.getUTCMonth() + step);
-    const last = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)).getUTCDate();
-    d.setUTCDate(Math.min(day, last));
+    d.setUTCDate(27);
   }
   return d;
+}
+
+function cameroonCalendarDay(value) {
+  const parts = new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Douala',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(value);
+  const values = Object.fromEntries(parts.map(({ type, value: part }) => [type, part]));
+  return Date.UTC(Number(values.year), Number(values.month) - 1, Number(values.day));
+}
+
+export function lateDaysPastDue(dueDate, asOf = new Date()) {
+  const due = new Date(dueDate);
+  const now = new Date(asOf);
+  if (Number.isNaN(due.getTime()) || Number.isNaN(now.getTime())) {
+    throw new AppError(400, 'A valid payment date is required');
+  }
+  return Math.max(0, Math.floor((cameroonCalendarDay(now) - cameroonCalendarDay(due)) / 86_400_000));
+}
+
+export function contributionQuote(amount, dueDate, asOf = new Date()) {
+  if (!Number.isSafeInteger(amount) || amount <= 0) {
+    throw new AppError(400, 'Contribution must be a whole number above zero');
+  }
+  const serviceFee = Math.ceil((amount * MESOMB_FEE_PER_THOUSAND) / 1000);
+  const lateDays = lateDaysPastDue(dueDate, asOf);
+  const lateFee = lateDays * LATE_FEE_PER_DAY;
+  return {
+    amount,
+    serviceFee,
+    lateDays,
+    lateFee,
+    total: amount + serviceFee + lateFee,
+  };
 }
 
 /** Cameroon mobile number in the 9-digit local form MeSomb expects. */
